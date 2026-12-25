@@ -121,6 +121,8 @@ export function DatasetUploadModal() {
   const handleApply = async () => {
     if (!ndrParsed && !convoParsed) return
     setApplying(true)
+    // Yield one frame so the loading spinner renders immediately before parsing large files
+    await new Promise((r) => setTimeout(r, 16))
     try {
       const parsedFreight = Number(freightInput)
       if (Number.isFinite(parsedFreight) && parsedFreight >= 1) {

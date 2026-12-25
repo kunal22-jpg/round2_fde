@@ -9,6 +9,7 @@ export const routes: RouteObject[] = [
   { path: "/", element: <Navigate to="/home" replace /> },
   { path: "/home", lazy: page(() => import("@/app/home-1/page")) },
   { path: "/queue", lazy: page(() => import("@/app/queue/page")) },
+  { path: "/chat", lazy: page(() => import("@/app/chat/page")) },
   { path: "/overview", lazy: page(() => import("@/app/overview/page")) },
   { path: "/radar", lazy: page(() => import("@/app/radar/page")) },
   { path: "/evals", lazy: page(() => import("@/app/evals/page")) },

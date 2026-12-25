@@ -7,6 +7,7 @@ import {
   Home,
   Inbox,
   MapPin,
+  MessageCircle,
   Store,
   Upload,
 } from "lucide-react"
@@ -37,6 +38,7 @@ const NAV_ITEMS = [
   { title: "Home", url: "/home", icon: Home },
   { title: "Overview", url: "/overview", icon: BarChart3 },
   { title: "Rescue Queue", url: "/queue", icon: Inbox },
+  { title: "Customer Chat", url: "/chat", icon: MessageCircle },
   { title: "Live Tracking", url: "/radar", icon: MapPin },
   { title: "Eval Lab", url: "/evals", icon: FlaskConical },
   { title: "Brand Rules", url: "/brands", icon: Store },

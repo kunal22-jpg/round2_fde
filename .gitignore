@@ -1,15 +1,26 @@
 # Dependencies
 node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
 
 # Build output
 dist/
 dist-ssr/
 .vite/
 
+# Local databases
+*.db
+*.db-wal
+*.db-shm
+
 # Local environment files (never commit secrets)
 .env
 .env.local
 .env.*.local
+backend/.env
+frontend/.env
 
 # Logs
 logs/

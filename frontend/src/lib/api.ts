@@ -27,7 +27,11 @@ import type {
   VoiceTurnResponse,
 } from "./types"
 
+// Demo & Uploaded always respond instantaneously from shared in-memory state
+// (zero remote DB stalls when switching datasets or running Demo Tour!).
+// Live AI turns call FastAPI POST /api/chat/live-turn directly (Sarvam 105B + Prism).
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false"
+const USE_REMOTE_DB = false
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "")
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T
@@ -205,16 +209,15 @@ function computeKpis(): KpiSummary {
 }
 
 export async function getKpis(): Promise<KpiSummary> {
-  if (!USE_MOCK && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
     return http<KpiSummary>("/api/kpis")
-  await delay(40)
   return computeKpis()
 }
 
 export async function getShipments(
   filters: ShipmentFilters = {}
 ): Promise<ShipmentRecord[]> {
-  if (!USE_MOCK && activeDataSource !== "uploaded") {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     const params = new URLSearchParams()
     if (filters.status && filters.status !== "ALL")
       params.set("status", filters.status)
@@ -267,17 +270,17 @@ export async function getShipments(
 }
 
 export async function getShipment(awb: string): Promise<ShipmentRecord | null> {
-  if (!USE_MOCK && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
     return http<ShipmentRecord>(`/api/shipments/${awb}`)
-  await delay(40)
-  return activeShipmentsRef().find((s) => s.awb === awb) || null
+  const found = activeShipmentsRef().find((s) => s.awb === awb)
+  return found ? clone(found) : null
 }
 
 export async function toggleTakeover(
   awb: string,
   enabled: boolean
 ): Promise<ShipmentRecord> {
-  if (!USE_MOCK && activeDataSource !== "uploaded") {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/takeover`, {
       method: "POST",
       body: JSON.stringify({ enabled }),
@@ -310,7 +313,7 @@ export async function sendOpsMessage(
   awb: string,
   text: string
 ): Promise<ShipmentRecord> {
-  if (!USE_MOCK && activeDataSource !== "uploaded") {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/messages`, {
       method: "POST",
       body: JSON.stringify({ text }),
@@ -347,7 +350,7 @@ export async function sendOpsMessage(
 export async function confirmShipmentAction(
   awb: string
 ): Promise<ShipmentRecord> {
-  if (!USE_MOCK && activeDataSource !== "uploaded") {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/confirm`, {
       method: "POST",
     })
@@ -379,7 +382,7 @@ export async function moveShipmentStage(
   awb: string,
   nextState: ShipmentRecord["state"]
 ): Promise<ShipmentRecord> {
-  if (!USE_MOCK && activeDataSource !== "uploaded") {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/state`, {
       method: "PATCH",
       body: JSON.stringify({ state: nextState }),
@@ -411,18 +414,16 @@ export async function moveShipmentStage(
 }
 
 export async function getRadarHotspots(): Promise<RadarHotspot[]> {
-  if (!USE_MOCK && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
     return http<RadarHotspot[]>("/api/radar/hotspots")
-  await delay(50)
   return activeDataSource === "uploaded" && uploadedBundle
     ? clone(uploadedBundle.hotspots)
     : clone(demoHotspots)
 }
 
 export async function getBrands(): Promise<BrandConfig[]> {
-  if (!USE_MOCK && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
     return http<BrandConfig[]>("/api/brands")
-  await delay(40)
   return clone(activeBrandsRef())
 }
 
@@ -432,7 +433,7 @@ export async function updateBrand(
     Pick<BrandConfig, "tone" | "allow_prepaid_switch" | "supported_languages">
   >
 ): Promise<BrandConfig> {
-  if (!USE_MOCK && activeDataSource !== "uploaded") {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<BrandConfig>(`/api/brands/${encodeURIComponent(brandName)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -448,16 +449,15 @@ export async function updateBrand(
 }
 
 export async function getEvalSummary(): Promise<EvalSummary> {
-  if (!USE_MOCK && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
     return http<EvalSummary>("/api/eval/summary")
-  await delay(40)
   return activeDataSource === "uploaded" && uploadedBundle
     ? clone(uploadedBundle.evalSummary)
     : clone(demoEval)
 }
 
 export async function runEvalHarness(): Promise<EvalSummary> {
-  if (!USE_MOCK && activeDataSource !== "uploaded") {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<EvalSummary>("/api/eval/run", { method: "POST" })
   }
   await delay(650)
@@ -487,12 +487,422 @@ export async function runEvalHarness(): Promise<EvalSummary> {
 }
 
 export async function getOverviewAnalytics(): Promise<OverviewAnalytics> {
-  if (!USE_MOCK && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
     return http<OverviewAnalytics>("/api/analytics/overview")
-  await delay(40)
   return activeDataSource === "uploaded" && uploadedBundle
     ? clone(uploadedBundle.analytics)
     : clone(demoAnalytics)
+}
+
+export interface LiveTurnResult {
+  shipment: ShipmentRecord
+  provider: string
+  latency_ms: number
+  guardrails: string[]
+  human_paused?: boolean
+  offer_ticket?: boolean
+}
+
+/**
+ * Sends a customer message into the SHARED shipment store (instantly visible in /queue)
+ * and gets a fast live reply from Sarvam 105B + Prism (Groq/Gemini fallback) via /api/chat/live-turn.
+ */
+export async function submitLiveCustomerChat(
+  awb: string,
+  text: string
+): Promise<LiveTurnResult> {
+  const shipment = activeShipmentsRef().find((s) => s.awb === awb)
+  if (!shipment) throw new Error(`Shipment ${awb} not found`)
+  const now = new Date().toISOString()
+
+  shipment.messages.push({
+    id: `m-c-${Date.now()}`,
+    conversation_id: shipment.conversation_id,
+    sender: "customer",
+    text_masked: text,
+    channel: "chat",
+    created_at: now,
+  })
+  shipment.last_message_preview = text
+  shipment.updated_at = now
+
+  // Terminal states or Ops human takeover pause AI immediately (synced with /queue!)
+  if (
+    shipment.human_takeover ||
+    shipment.state === "OPTED_OUT" ||
+    shipment.state === "CLOSED_ABUSE"
+  ) {
+    return {
+      shipment: clone(shipment),
+      provider: shipment.human_takeover ? "Ops Manager" : "Locked",
+      latency_ms: 0,
+      guardrails:
+        shipment.state === "OPTED_OUT" ? ["OPT_OUT_LOCKED"] : [],
+      human_paused: shipment.human_takeover,
+    }
+  }
+
+  const history = shipment.messages
+    .filter((m) => m.intent_hint !== "ndr_remark")
+    .slice(-7, -1)
+    .map((m) => ({
+      role: m.sender === "customer" ? "user" : "assistant",
+      content: m.text_masked,
+    }))
+
+  const res = await http<{
+    reply: string
+    text_masked: string
+    action: string
+    language: ShipmentRecord["language"]
+    state: ShipmentRecord["state"]
+    pending_action: ShipmentRecord["pending_action"]
+    guardrails: ShipmentRecord["messages"][number]["guardrails"]
+    provider: string
+    cost_inr: number
+    latency_ms: number
+    human_takeover?: boolean
+    offer_ticket?: boolean
+  }>("/api/chat/live-turn", {
+    method: "POST",
+    body: JSON.stringify({
+      awb: shipment.awb,
+      brand: shipment.brand,
+      reason_code: shipment.reason_code,
+      cod_amount: shipment.cod_amount,
+      city: shipment.city,
+      language: shipment.language,
+      state: shipment.state,
+      pending_action: shipment.pending_action || null,
+      history,
+      customer_text: text,
+    }),
+  })
+
+  // Replace customer message with PII-masked version returned by backend
+  const lastCustomer = shipment.messages[shipment.messages.length - 1]
+  if (lastCustomer && lastCustomer.sender === "customer") {
+    lastCustomer.text_masked = res.text_masked || text
+    if (res.guardrails?.length) lastCustomer.guardrails = res.guardrails
+  }
+
+  const aiNow = new Date().toISOString()
+  shipment.language = res.language || shipment.language
+  shipment.state = res.state || shipment.state
+  shipment.pending_action = res.pending_action
+  if (res.human_takeover || res.state === "HANDED_TO_OPS") {
+    shipment.human_takeover = true
+  }
+  shipment.llm_cost_inr = +(shipment.llm_cost_inr + (res.cost_inr || 0)).toFixed(4)
+  if (res.state === "RESOLVED" && !shipment.resolution_mins) {
+    shipment.resolution_mins = 18
+  }
+  if (res.guardrails?.includes("FAKE_ATTEMPT_DETECTED")) {
+    shipment.fake_attempt_flag = true
+  }
+  shipment.messages.push({
+    id: `m-a-${Date.now() + 1}`,
+    conversation_id: shipment.conversation_id,
+    sender: "ai",
+    text_masked: res.reply,
+    channel: "chat",
+    intent_hint: res.action,
+    guardrails: res.guardrails,
+    created_at: aiNow,
+  })
+  shipment.last_message_preview = res.reply
+  shipment.updated_at = aiNow
+  shipment.timeline.push({
+    id: `t-${Date.now()}`,
+    awb: shipment.awb,
+    event_type:
+      res.state === "OPTED_OUT"
+        ? "OPT_OUT"
+        : res.state === "RESOLVED"
+          ? "TMS_WRITE_BACK"
+          : res.guardrails?.length
+            ? "GUARDRAIL_TRIGGERED"
+            : "OUTBOUND_SENT",
+    actor: "ai",
+    title: `${res.provider} reply (${res.action}) · ${res.latency_ms}ms`,
+    detail: res.pending_action?.summary || res.reply.slice(0, 100),
+    status: res.guardrails?.length ? "warn" : "ok",
+    created_at: aiNow,
+  })
+
+  return {
+    shipment: clone(shipment),
+    provider: res.provider,
+    latency_ms: res.latency_ms,
+    guardrails: (res.guardrails as string[]) || [],
+    offer_ticket: Boolean(res.offer_ticket),
+  }
+}
+
+/**
+ * Customer taps 'Confirm & Lock' on the proposed summary card (date/address/pincode/availability).
+ */
+export async function confirmPendingActionCustomer(awb: string): Promise<ShipmentRecord> {
+  const shipment = activeShipmentsRef().find((s) => s.awb === awb)
+  if (!shipment) throw new Error(`Shipment ${awb} not found`)
+  const now = new Date().toISOString()
+  if (shipment.pending_action) {
+    shipment.pending_action = { ...shipment.pending_action, confirmed: true }
+  }
+  shipment.state = "RESOLVED"
+  shipment.resolution_mins = shipment.resolution_mins ?? 14
+  const summary = shipment.pending_action?.summary || "Delivery preference"
+  const ack =
+    shipment.language === "hi"
+      ? `धन्यवाद! आपका अपडेट (${summary}) कन्फर्म और लॉक कर दिया गया है।`
+      : shipment.language === "ta"
+        ? `நன்றி! உங்கள் விருப்பம் (${summary}) உறுதி செய்யப்பட்டு பூட்டப்பட்டது.`
+        : `Confirmed & locked! ${summary} is now synced to the courier run. If you need any help later, tap 'Raise Support Ticket'.`
+  shipment.messages.push({
+    id: `m-conf-${Date.now()}`,
+    conversation_id: shipment.conversation_id,
+    sender: "ai",
+    text_masked: ack,
+    channel: "chat",
+    intent_hint: "confirm_yes",
+    created_at: now,
+  })
+  shipment.last_message_preview = ack
+  shipment.updated_at = now
+  shipment.timeline.push({
+    id: `t-conf-${Date.now()}`,
+    awb,
+    event_type: "TMS_WRITE_BACK",
+    actor: "customer",
+    title: "Customer confirmed via Confirm button",
+    detail: summary,
+    status: "ok",
+    created_at: now,
+  })
+  return clone(shipment)
+}
+
+/**
+ * Customer raises a support ticket after RESOLVED (keeps DB booking intact & notifies Ops queue!).
+ */
+export async function raiseSupportTicket(
+  awb: string,
+  reason: string
+): Promise<ShipmentRecord> {
+  const shipment = activeShipmentsRef().find((s) => s.awb === awb)
+  if (!shipment) throw new Error(`Shipment ${awb} not found`)
+  const now = new Date().toISOString()
+  const ticketId = `TKT-${awb.slice(-4)}-${String(Date.now()).slice(-4)}`
+  shipment.state = "HANDED_TO_OPS"
+  shipment.human_takeover = true
+  const note = `Support ticket ${ticketId} raised for AWB ${awb} (${reason}). Our Ops desk now has your full order & booking reference.`
+  shipment.messages.push({
+    id: `m-tkt-${Date.now()}`,
+    conversation_id: shipment.conversation_id,
+    sender: "ops",
+    text_masked: note,
+    channel: "chat",
+    intent_hint: "support_ticket",
+    created_at: now,
+  })
+  shipment.last_message_preview = note
+  shipment.updated_at = now
+  shipment.timeline.push({
+    id: `t-tkt-${Date.now()}`,
+    awb,
+    event_type: "HUMAN_TAKEOVER",
+    actor: "customer",
+    title: `Support ticket ${ticketId} raised`,
+    detail: `${reason} · Referenced DB shipment ${awb}`,
+    status: "warn",
+    created_at: now,
+  })
+  return clone(shipment)
+}
+
+/**
+ * Runs live Sarvam 105B + Prism on an uploaded/queued shipment:
+ * - If customer turns are already loaded (e.g., from sample_conversations.jsonl),
+ *   replays the latest unanswered customer turn through the live AI backend.
+ * - If it's an NDR record with no customer reply yet, sends the live AI opening outreach!
+ */
+export async function runAiOnShipment(awb: string): Promise<LiveTurnResult> {
+  const shipment = activeShipmentsRef().find((s) => s.awb === awb)
+  if (!shipment) throw new Error(`Shipment ${awb} not found`)
+
+  // Never unconfirm resolved shipments or burn tokens on locked/escalated threads
+  if (
+    shipment.state === "RESOLVED" ||
+    shipment.state === "OPTED_OUT" ||
+    shipment.state === "CLOSED_ABUSE" ||
+    shipment.state === "HANDED_TO_OPS" ||
+    shipment.human_takeover
+  ) {
+    return {
+      shipment: clone(shipment),
+      provider: "Locked",
+      latency_ms: 0,
+      guardrails: [],
+      human_paused: shipment.human_takeover,
+    }
+  }
+
+  const customerMsgs = shipment.messages.filter((m) => m.sender === "customer")
+  const hasAnyRealAi = shipment.messages.some(
+    (m) =>
+      m.sender === "ai" &&
+      m.intent_hint !== "ndr_remark" &&
+      !m.text_masked.startsWith("[NDR Report Remark]")
+  )
+
+  // Always send a proper brand + NDR reason + non-Sunday slot greeting FIRST!
+  if (!hasAnyRealAi) {
+    const openRes = await http<{
+      reply: string
+      action: string
+      language: ShipmentRecord["language"]
+      state: ShipmentRecord["state"]
+      provider: string
+      cost_inr: number
+      latency_ms: number
+    }>("/api/chat/live-turn", {
+      method: "POST",
+      body: JSON.stringify({
+        awb: shipment.awb,
+        brand: shipment.brand,
+        reason_code: shipment.reason_code,
+        cod_amount: shipment.cod_amount,
+        city: shipment.city,
+        language: shipment.language,
+        state: shipment.state,
+        pending_action: null,
+        history: [],
+        customer_text: "opening",
+        is_opening: true,
+      }),
+    })
+    const openNow = new Date().toISOString()
+    shipment.messages.unshift({
+      id: `m-ai-open-${Date.now()}`,
+      conversation_id: shipment.conversation_id,
+      sender: "ai",
+      text_masked: openRes.reply,
+      channel: "chat",
+      intent_hint: "opening",
+      created_at: new Date(
+        Math.min(
+          new Date(shipment.messages[0]?.created_at || openNow).getTime() - 1000,
+          Date.now()
+        )
+      ).toISOString(),
+    })
+    shipment.llm_cost_inr = +(shipment.llm_cost_inr + (openRes.cost_inr || 0)).toFixed(4)
+    shipment.timeline.push({
+      id: `t-ai-open-${Date.now()}`,
+      awb: shipment.awb,
+      event_type: "OUTBOUND_SENT",
+      actor: "ai",
+      title: `${openRes.provider} opening sent · ${openRes.latency_ms}ms`,
+      detail: openRes.reply.slice(0, 100),
+      status: "ok",
+      created_at: openNow,
+    })
+
+    if (customerMsgs.length === 0) {
+      shipment.last_message_preview = openRes.reply
+      shipment.updated_at = openNow
+      return {
+        shipment: clone(shipment),
+        provider: openRes.provider,
+        latency_ms: openRes.latency_ms,
+        guardrails: [],
+      }
+    }
+  }
+
+  const promptText = customerMsgs[customerMsgs.length - 1]?.text_masked || "Please confirm a delivery slot"
+
+  const res = await http<{
+    reply: string
+    text_masked: string
+    action: string
+    language: ShipmentRecord["language"]
+    state: ShipmentRecord["state"]
+    pending_action: ShipmentRecord["pending_action"]
+    guardrails: ShipmentRecord["messages"][number]["guardrails"]
+    provider: string
+    cost_inr: number
+    latency_ms: number
+    human_takeover?: boolean
+  }>("/api/chat/live-turn", {
+    method: "POST",
+    body: JSON.stringify({
+      awb: shipment.awb,
+      brand: shipment.brand,
+      reason_code: shipment.reason_code,
+      cod_amount: shipment.cod_amount,
+      city: shipment.city,
+      language: shipment.language,
+      state: shipment.state,
+      pending_action: shipment.pending_action || null,
+      history: shipment.messages.slice(-6).map((m) => ({
+        role: m.sender === "customer" ? "user" : "assistant",
+        content: m.text_masked,
+      })),
+      customer_text: promptText,
+    }),
+  })
+
+  const aiNow = new Date().toISOString()
+  shipment.language = res.language || shipment.language
+  shipment.state = res.state || shipment.state
+  shipment.pending_action = res.pending_action
+  if (res.human_takeover || res.state === "HANDED_TO_OPS") {
+    shipment.human_takeover = true
+  }
+  shipment.llm_cost_inr = +(shipment.llm_cost_inr + (res.cost_inr || 0)).toFixed(4)
+  if (res.state === "RESOLVED" && !shipment.resolution_mins) {
+    shipment.resolution_mins = 18
+  }
+  if (res.guardrails?.includes("FAKE_ATTEMPT_DETECTED")) {
+    shipment.fake_attempt_flag = true
+  }
+  shipment.messages.push({
+    id: `m-ai-run-${Date.now()}`,
+    conversation_id: shipment.conversation_id,
+    sender: "ai",
+    text_masked: res.reply,
+    channel: "chat",
+    intent_hint: res.action,
+    guardrails: res.guardrails,
+    created_at: aiNow,
+  })
+  shipment.last_message_preview = res.reply
+  shipment.updated_at = aiNow
+  shipment.timeline.push({
+    id: `t-ai-run-${Date.now()}`,
+    awb: shipment.awb,
+    event_type:
+      res.state === "OPTED_OUT"
+        ? "OPT_OUT"
+        : res.state === "RESOLVED"
+          ? "TMS_WRITE_BACK"
+          : res.guardrails?.length
+            ? "GUARDRAIL_TRIGGERED"
+            : "OUTBOUND_SENT",
+    actor: "ai",
+    title: `${res.provider} reply (${res.action}) · ${res.latency_ms}ms`,
+    detail: res.pending_action?.summary || res.reply.slice(0, 100),
+    status: res.guardrails?.length ? "warn" : "ok",
+    created_at: aiNow,
+  })
+
+  return {
+    shipment: clone(shipment),
+    provider: res.provider,
+    latency_ms: res.latency_ms,
+    guardrails: (res.guardrails as string[]) || [],
+  }
 }
 
 export async function submitVoiceTurn(
@@ -500,7 +910,7 @@ export async function submitVoiceTurn(
   spokenText: string,
   turnIndex: number
 ): Promise<VoiceTurnResponse> {
-  if (!USE_MOCK && activeDataSource !== "uploaded") {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<VoiceTurnResponse>(`/api/voice/${awb}/turn`, {
       method: "POST",
       body: JSON.stringify({ transcript: spokenText, turn_index: turnIndex }),

@@ -46,6 +46,7 @@ import {
   confirmShipmentAction,
   getShipments,
   moveShipmentStage,
+  runAiOnShipment,
   sendOpsMessage,
   toggleTakeover,
 } from "@/lib/api"
@@ -140,6 +141,7 @@ export default function QueuePage() {
   const setFilters = useOpsStore((s) => s.setFilters)
   const resetFilters = useOpsStore((s) => s.resetFilters)
   const refreshKpis = useOpsStore((s) => s.refreshKpis)
+  const bumpVersion = useOpsStore((s) => s.bumpVersion)
   const openVoiceRescue = useOpsStore((s) => s.openVoiceRescue)
   const voiceTarget = useOpsStore((s) => s.voiceTarget)
   const datasetVersion = useOpsStore((s) => s.datasetVersion)
@@ -156,6 +158,7 @@ export default function QueuePage() {
   const [drawerOpen, setDrawerOpen] = React.useState(false)
   const [dragAwb, setDragAwb] = React.useState<string | null>(null)
   const [dropCol, setDropCol] = React.useState<string | null>(null)
+  const [cardLimit, setCardLimit] = React.useState(60)
 
   const [shipments, setShipments] = React.useState<ShipmentRecord[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -270,6 +273,7 @@ export default function QueuePage() {
     setShipments((prev) =>
       prev.map((s) => (s.awb === updated.awb ? updated : s))
     )
+    bumpVersion()
     void refreshKpis()
   }
 
@@ -300,6 +304,30 @@ export default function QueuePage() {
       const updated = await sendOpsMessage(active.awb, replyText.trim())
       replaceShipment(updated)
       setReplyText("")
+    } finally {
+      setActionBusy(false)
+    }
+  }
+
+  const handleRunAi = async () => {
+    if (!active || actionBusy) return
+    setActionBusy(true)
+    try {
+      const res = await runAiOnShipment(active.awb)
+      replaceShipment(res.shipment)
+      toast.add({
+        type: "success",
+        title: `${res.provider} replied (${res.latency_ms}ms)`,
+        description: res.guardrails.length
+          ? `Guardrails: ${res.guardrails.join(", ")}`
+          : `State: ${res.shipment.state}`,
+      })
+    } catch (e) {
+      toast.add({
+        type: "error",
+        title: "Live AI failed",
+        description: e instanceof Error ? e.message : "Could not reach /api/chat/live-turn",
+      })
     } finally {
       setActionBusy(false)
     }
@@ -624,6 +652,32 @@ export default function QueuePage() {
 
           <div className="flex items-center gap-1.5">
             <Button
+              variant="default"
+              size="sm"
+              className="h-8 gap-1.5 rounded-full text-xs"
+              disabled={
+                actionBusy ||
+                isLocked ||
+                active.human_takeover ||
+                active.state === "RESOLVED"
+              }
+              title={
+                active.state === "RESOLVED"
+                  ? "Already confirmed — click Take Over to edit manually"
+                  : "Send opening greeting / run live Sarvam AI"
+              }
+              onClick={() => void handleRunAi()}
+            >
+              <Bot className="size-3.5" />
+              <span>
+                {actionBusy
+                  ? "Running…"
+                  : active.state === "RESOLVED"
+                    ? "Confirmed"
+                    : "Run AI"}
+              </span>
+            </Button>
+            <Button
               variant="outline"
               size="sm"
               className="h-8 gap-1.5 rounded-full text-xs"
@@ -696,8 +750,18 @@ export default function QueuePage() {
           )}
 
           {active.messages.map((msg) => {
+            if (msg.intent_hint === "ndr_remark") {
+              return (
+                <div key={msg.id} className="flex justify-center py-0.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/80 px-3 py-1 text-[10px] font-medium text-muted-foreground">
+                    Courier NDR remark: {msg.text_masked}
+                  </span>
+                </div>
+              )
+            }
             const isCustomer = msg.sender === "customer"
             const isOps = msg.sender === "ops"
+            const isTemplate = msg.intent_hint === "whatsapp_template"
             return (
               <div
                 key={msg.id}
@@ -714,6 +778,11 @@ export default function QueuePage() {
                     <span className="inline-flex items-center gap-1 font-medium text-[#0f766e] dark:text-[#6ee7b7]">
                       <UserCheck className="size-3" />
                       Ops (Fatima)
+                    </span>
+                  ) : isTemplate ? (
+                    <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300">
+                      <ShieldCheck className="size-3" />
+                      WhatsApp Template
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 font-medium text-primary">
@@ -811,11 +880,11 @@ export default function QueuePage() {
                   />
                 ) : (
                   <div className="flex min-w-0 flex-1 items-center gap-2.5 px-1">
-                    <Avatar kind="agent" name="Sarvam 105B" size={24} working />
+                    <Avatar kind="agent" name="Sarvam 105B" size={24} working={isBeamLive} />
                     <span className="truncate text-xs text-muted-foreground">
                       {isBeamLive
                         ? "Listening via microphone…"
-                        : "Sarvam AI is handling this thread"}
+                        : "AI active · Click Take Over to reply manually"}
                     </span>
                   </div>
                 )}
@@ -917,9 +986,9 @@ export default function QueuePage() {
                     </span>
                   </div>
 
-                  {/* Scrollable Column Cards (capped at 40 for silky 60fps on 2,000+ row uploads) */}
+                  {/* Scrollable Column Cards with Load More button */}
                   <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
-                    {items.slice(0, 40).map((s) => {
+                    {items.slice(0, cardLimit).map((s) => {
                       const isDragging = dragAwb === s.awb
                       const isSelected = drawerOpen && selectedAwb === s.awb
                       return (
@@ -994,10 +1063,14 @@ export default function QueuePage() {
                       )
                     })}
 
-                    {items.length > 40 && (
-                      <div className="rounded-xl bg-card/80 px-2 py-1.5 text-center font-mono text-[10px] text-muted-foreground">
-                        +{items.length - 40} more (use search / Filter)
-                      </div>
+                    {items.length > cardLimit && (
+                      <button
+                        type="button"
+                        onClick={() => setCardLimit((n) => n + 100)}
+                        className="cursor-pointer rounded-xl border border-dashed border-primary/40 bg-card/80 px-2 py-2 text-center font-mono text-[10px] font-semibold text-primary transition hover:bg-accent"
+                      >
+                        Load +100 more ({items.length - cardLimit} remaining)
+                      </button>
                     )}
                     {items.length === 0 && (
                       <div className="flex flex-1 min-h-24 items-center justify-center rounded-xl border border-dashed border-border/80 px-3 text-center text-[11px] text-muted-foreground">

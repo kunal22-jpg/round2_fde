@@ -49,6 +49,7 @@ interface OpsState {
   stopTour: () => Promise<void>
   setTourStep: (step: number) => void
   setTourQueueView: (view: "board" | "inbox" | null) => void
+  bumpVersion: () => void
 }
 
 const DEFAULT_FILTERS: ShipmentFilters = {
@@ -190,4 +191,6 @@ export const useOpsStore = create<OpsState>((set, get) => ({
 
   setTourStep: (step) => set({ tourStep: Math.max(0, step) }),
   setTourQueueView: (view) => set({ tourQueueView: view }),
+  bumpVersion: () =>
+    set((state) => ({ datasetVersion: state.datasetVersion + 1 })),
 }))

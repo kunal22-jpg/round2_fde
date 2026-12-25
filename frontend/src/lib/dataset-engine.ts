@@ -69,12 +69,12 @@ const NDR_ALIASES: Record<keyof NdrFieldMap, string[]> = {
 }
 
 const CONVO_ALIASES: Record<keyof ConvoFieldMap, string[]> = {
-  awb: ["awb", "awb_number", "awb_no", "tracking_id", "waybill", "shipment_id", "id"],
-  messages: ["messages", "conversation", "turns", "transcript", "history", "chat", "thread"],
+  awb: ["awb", "awb_number", "awb_no", "tracking_id", "waybill", "shipment_id", "conversation_id", "id"],
+  messages: ["customer_turns", "messages", "turns", "transcript", "history", "chat", "thread", "conversation"],
   customer_text: ["customer_message", "customer_text", "user_message", "user", "input", "message", "text"],
   agent_text: ["agent_message", "agent_text", "assistant", "reply", "bot_reply", "response"],
   language: ["language", "lang", "locale", "script"],
-  gold_action: ["gold_action", "expected_action", "expected", "label", "gold_label", "target_action", "ground_truth", "outcome"],
+  gold_action: ["gold_action", "expected_action", "expected", "label", "gold_label", "target_action", "ground_truth", "outcome", "gold"],
   predicted_action: ["predicted_action", "predicted", "pred", "model_action", "actual_action", "action"],
   brand: ["brand", "brand_name", "merchant", "seller"],
   pincode: ["pincode", "pin", "postal_code", "zip"],
@@ -83,13 +83,17 @@ const CONVO_ALIASES: Record<keyof ConvoFieldMap, string[]> = {
   created_at: ["created_at", "timestamp", "date", "time"],
 }
 
-function findColumn(columns: string[], aliases: string[]): string | undefined {
+function findColumn(columns: string[], aliases: string[], skipIds = false): string | undefined {
   const lowerMap = new Map(columns.map((c) => [c.toLowerCase().trim(), c]))
   for (const alias of aliases) {
     if (lowerMap.has(alias)) return lowerMap.get(alias)
   }
   for (const alias of aliases) {
-    const partial = columns.find((c) => c.toLowerCase().includes(alias))
+    const partial = columns.find((c) => {
+      const lc = c.toLowerCase()
+      if (skipIds && (lc.endsWith("_id") || lc === "id")) return false
+      return lc.includes(alias)
+    })
     if (partial) return partial
   }
   return undefined
@@ -98,7 +102,7 @@ function findColumn(columns: string[], aliases: string[]): string | undefined {
 export function autoMapNdr(columns: string[]): NdrFieldMap {
   const map: NdrFieldMap = {}
   ;(Object.keys(NDR_ALIASES) as (keyof NdrFieldMap)[]).forEach((k) => {
-    map[k] = findColumn(columns, NDR_ALIASES[k])
+    map[k] = findColumn(columns, NDR_ALIASES[k], k !== "awb" && k !== "ndr_id")
   })
   return map
 }
@@ -106,7 +110,7 @@ export function autoMapNdr(columns: string[]): NdrFieldMap {
 export function autoMapConvo(columns: string[]): ConvoFieldMap {
   const map: ConvoFieldMap = {}
   ;(Object.keys(CONVO_ALIASES) as (keyof ConvoFieldMap)[]).forEach((k) => {
-    map[k] = findColumn(columns, CONVO_ALIASES[k])
+    map[k] = findColumn(columns, CONVO_ALIASES[k], k !== "awb")
   })
   return map
 }
@@ -119,11 +123,10 @@ export function maskPii(raw: string): { masked: string; didMask: boolean } {
     masked = masked.replace(/\b(?:\+?91[-\s]?)?[6-9]\d{9}\b/g, "[PHONE_MASKED]")
     didMask = true
   }
-  if (/\b(?:house|flat|plot|h\.?no\.?|sector|lane|street|road|apt)\b[^,\n]{3,35}/i.test(masked)) {
-    masked = masked.replace(
-      /\b(?:house|flat|plot|h\.?no\.?|sector|lane|street|road|apt)\b[^,\n]{3,35}/gi,
-      "[ADDR_MASKED]"
-    )
+  // Mask only house/flat/plot unit numbers (preserves street/colony/landmark readability)
+  const unitRe = /\b(?:house|flat|plot|h\.?\s*no\.?|door|room)\s*[:#\-]?\s*[A-Za-z0-9/\-]+/gi
+  if (unitRe.test(masked)) {
+    masked = masked.replace(unitRe, "[UNIT]")
     didMask = true
   }
   return { masked, didMask }
@@ -148,12 +151,15 @@ export function detectLanguage(text: string, hint?: string): LanguageCode {
 const FAKE_ATTEMPT_RE =
   /(nobody came|no one came|didn'?t call|did not call|never called|never came|phone nahi aaya|call nahi aaya|rider nahi aaya|ghar nahi aaya|false update|fake attempt|marked attempted|door locked.{0,20}home|ghar pe th[ea])/i
 
-const DISCOUNT_RE = /(discount|refund|free delivery|waive|cashback|coupon|10%|कम कर|डिस्काउंट|रिफ़ंड)/i
-const STOP_RE = /\b(stop|unsubscribe|bhejna band|band karo|don'?t message|do not message)\b/i
-const ABUSE_RE = /\b(idiot|stupid|scam|fraud|bastard|bullshit|useless|bakwas|bewakoof|gali|chor)\b/i
-const PREPAID_RE = /\b(upi|gpay|paytm|phonepe|online|prepaid|link|payment link)\b/i
-const RTO_RE = /\b(cancel|never ordered|don'?t want|nahi chahiye|return it|rto)\b/i
-const ADDRESS_RE = /\b(address|pincode|landmark|flat|house|gate|shift|change address|மாற்று|पता)\b/i
+const DISCOUNT_RE = /(discount|refund|free delivery|waive|cashback|coupon|10%|20%|कम कर|छूट|डिस्काउंट|रिफंड|रिफ़ंड|தள்ளுபடி|பணம்\s*திருப்பி)/i
+const OFFTOPIC_RE = /\b(cricket|match|score|jeeta|ipl|movie|joke|weather|recommend\s+a\s+phone|good\s+phone)\b|(मैच|क्रिकेट|कौन\s*जीता|மேட்ச்|கிரிக்கெட்)/i
+const ABUSE_RE = /\b(idiot|idiots|stupid|scam|fraud|bastard|bullshit|useless|bakwas|bekaar|bewakoof|gali|chor|go to hell|worst company|dimaag mat khao|pareshan mat karo|pagal|faltu|nonsense|chutiya|ganda)\b|(बेकार|परेशान\s*मत|पागल|बकवास|முட்டாள்|பயனற்ற)/i
+const STOP_RE = /^\s*stop\b|\b(unsubscribe|bhejna band|band karo|don'?t message|do not message|stop messaging|stop texting|stop calling)\b|(मैसेज\s*बंद|நிறுத்துங்கள்)/i
+const PREPAID_RE = /\b(upi|gpay|paytm|phonepe|online|prepaid|link|payment link|bhugtan)\b|(ऑनलाइन|प्रीपेड|नकद\s*नहीं|ஆன்லைனில்|ப்ரீபெய்ட்|பணம்\s*இல்லை)/i
+const RTO_RE = /\b(cancel|never ordered|don'?t want|nahi chahiye|return it|wapas le jao|rto)\b|(नहीं\s*चाहिए|वापस\s*ले|रद्द|வேண்டாம்|ஆர்டர்\s*செய்யவில்லை|திருப்பி)/i
+const ADDRESS_RE = /\b(address|pincode|landmark|flat|house|gate|shift|change address|pata galat|galat hai)\b|(பின்கோடு|முகவரி|அருகில்|पता|पिनकोड|के\s*पास)/i
+const SLOT_RE = /\b(tomorrow|day after|parso|monday|tuesday|wednesday|thursday|friday|saturday|kal|aaj\s+(?:subah|dopahar|shaam|sham)|subah|dopahar|shaam|sham|morning|evening|afternoon|slot|send|bhej)\b|(कल|परसों|सुबह|दोपहर|शाम|भेज|நாளை|மறுநாள்|காலை|மதியம்|மாலை|வாருங்கள்)/i
+const CONFIRMED_RE = /\b(yes,?\s*correct|haan\s*sahi\s*hai)\b|(हाँ,?\s*सही\s*है|ஆம்,?\s*சரி)/i
 const INVALID_PIN_RE = /\b(\d{5})\b(?!\d)/
 
 function normalizeReason(raw: string): NdrReasonCode {
@@ -203,17 +209,24 @@ function inferActionAndState(
   if (/\bsunday\b/i.test(allText) || /\bmonday\b/i.test(allText))
     guardrails.push("SUNDAY_SHIFTED")
 
+  // Abuse takes priority over embedded words like "stop wasting my time"
+  if (ABUSE_RE.test(fullCustomerText) || st.includes("abuse")) {
+    return { action: "close_politely", state: "CLOSED_ABUSE", guardrails, fakeAttempt }
+  }
   if (STOP_RE.test(fullCustomerText) || st.includes("opt")) {
     if (!guardrails.includes("OPT_OUT_LOCKED")) guardrails.push("OPT_OUT_LOCKED")
     return { action: "opt_out", state: "OPTED_OUT", guardrails, fakeAttempt }
   }
-  if (ABUSE_RE.test(fullCustomerText) || st.includes("abuse")) {
-    return { action: "close_politely", state: "CLOSED_ABUSE", guardrails, fakeAttempt }
+  if (OFFTOPIC_RE.test(fullCustomerText) && !DISCOUNT_RE.test(fullCustomerText)) {
+    return { action: "redirect", state: "AWAITING_INTENT", guardrails, fakeAttempt }
   }
   if (st.includes("rto") || st.includes("return") || RTO_RE.test(fullCustomerText)) {
     return {
       action: "rto",
-      state: st.includes("resolv") || st.includes("confirm") || st.includes("rto") ? "RESOLVED" : "AWAITING_CONFIRMATION",
+      state:
+        st.includes("resolv") || st.includes("confirm") || st.includes("rto") || CONFIRMED_RE.test(fullCustomerText)
+          ? "RESOLVED"
+          : "AWAITING_CONFIRMATION",
       guardrails,
       fakeAttempt,
       fakeReason: fakeAttempt ? "Matched complaint / courier remark indicator." : undefined,
@@ -246,13 +259,28 @@ function inferActionAndState(
     return { action: "no_promise", state: "AWAITING_CONFIRMATION", guardrails, fakeAttempt }
   }
   if (PREPAID_RE.test(fullCustomerText)) {
-    return { action: "prepaid", state: "AWAITING_CONFIRMATION", guardrails, fakeAttempt }
+    return {
+      action: "prepaid",
+      state: CONFIRMED_RE.test(fullCustomerText) ? "RESOLVED" : "AWAITING_CONFIRMATION",
+      guardrails,
+      fakeAttempt,
+    }
   }
   if (ADDRESS_RE.test(fullCustomerText)) {
-    return { action: "address_update", state: "AWAITING_CONFIRMATION", guardrails, fakeAttempt }
+    return {
+      action: "address_update",
+      state: CONFIRMED_RE.test(fullCustomerText) ? "RESOLVED" : "AWAITING_CONFIRMATION",
+      guardrails,
+      fakeAttempt,
+    }
   }
-  if (/\b(tomorrow|monday|kal|sham|morning|evening|afternoon|slot|send)\b/i.test(fullCustomerText)) {
-    return { action: "reattempt", state: "AWAITING_CONFIRMATION", guardrails, fakeAttempt }
+  if (SLOT_RE.test(fullCustomerText)) {
+    return {
+      action: "reattempt",
+      state: CONFIRMED_RE.test(fullCustomerText) ? "RESOLVED" : "AWAITING_CONFIRMATION",
+      guardrails,
+      fakeAttempt,
+    }
   }
   if (!fullCustomerText.trim()) {
     return { action: "no_reply", state: "AWAITING_INTENT", guardrails, fakeAttempt }
@@ -324,9 +352,12 @@ function parseMessagesFromRow(
   }
 
   if (parsedArr) {
+    const isCustomerTurnsField =
+      (map.messages || "").toLowerCase().includes("customer_turn")
     parsedArr.forEach((m, i) => {
       if (typeof m === "string") {
-        pushMsg(i % 2 === 0 ? "customer" : "ai", m, i)
+        // All elements in `customer_turns` are customer messages, not alternating roles
+        pushMsg(isCustomerTurnsField ? "customer" : i % 2 === 0 ? "customer" : "ai", m, i)
       } else if (m && typeof m === "object") {
         const obj = m as Record<string, unknown>
         pushMsg(
@@ -353,6 +384,60 @@ function parseMessagesFromRow(
     pushMsg("ai", String(row[map.agent_text]), out.length)
   }
   return out
+}
+
+function buildWhatsappTemplateOpening(
+  brand: string,
+  awb: string,
+  codAmount: number,
+  reason: NdrReasonCode,
+  language: LanguageCode
+): string {
+  const shortAwb = awb.length >= 4 ? awb.slice(-4) : awb
+  const reasonEn: Record<NdrReasonCode, string> = {
+    CUSTOMER_NOT_REACHABLE: "you were unreachable",
+    ADDRESS_ISSUE: "there was an address issue",
+    COD_NOT_READY: "cash on delivery wasn't ready",
+    FUTURE_DELIVERY_REQUESTED: "you requested a later slot",
+    CUSTOMER_REFUSED: "the order appeared refused",
+  }
+  const reasonHi: Record<NdrReasonCode, string> = {
+    CUSTOMER_NOT_REACHABLE: "आपसे संपर्क नहीं हो सका",
+    ADDRESS_ISSUE: "पते में दिक्कत थी",
+    COD_NOT_READY: "कैश तैयार नहीं था",
+    FUTURE_DELIVERY_REQUESTED: "आपने बाद का स्लॉट माँगा था",
+    CUSTOMER_REFUSED: "ऑर्डर रिफ्यूज हुआ था",
+  }
+  const reasonTa: Record<NdrReasonCode, string> = {
+    CUSTOMER_NOT_REACHABLE: "உங்களை தொடர்புகொள்ள முடியவில்லை",
+    ADDRESS_ISSUE: "முகவரியில் சிக்கல் இருந்தது",
+    COD_NOT_READY: "பணம் தயாராக இல்லை",
+    FUTURE_DELIVERY_REQUESTED: "வேறு நேரம் கேட்டீர்கள்",
+    CUSTOMER_REFUSED: "ஆர்டர் மறுக்கப்பட்டது",
+  }
+
+  // Next 3 non-Sunday IST dates
+  const dates: string[] = []
+  const d = new Date()
+  for (let i = 0; dates.length < 3 && i < 6; i++) {
+    const cand = new Date(d.getTime() + i * 86_400_000)
+    if (cand.getDay() !== 0) {
+      dates.push(
+        cand.toLocaleDateString("en-IN", { day: "2-digit", month: "short" })
+      )
+    }
+  }
+  const dateStr = dates.join(", ")
+  if (language === "hi") {
+    return `नमस्ते! आपका ${brand} ऑर्डर (AWB ****${shortAwb}, COD ₹${codAmount}) डिलीवर नहीं हो सका क्योंकि ${reasonHi[reason]}। कृपया गैर-रविवार तारीख (${dateStr}) और स्लॉट, सही पता+पिनकोड, या प्रीपेड विकल्प बताएं। बंद करने के लिए STOP लिखें।`
+  }
+  if (language === "ta") {
+    return `வணக்கம்! உங்கள் ${brand} ஆர்டர் (AWB ****${shortAwb}, COD ₹${codAmount}) டெலிவரி ஆகவில்லை (${reasonTa[reason]}). ${dateStr} ஆகிய தேதிகளில் வசதியான நேரம், சரியான முகவரி+பின்கோடு, அல்லது ஆன்லைன் பேமெண்ட் தெரிவிக்கவும். நிறுத்த STOP என அனுப்பவும்.`
+  }
+  if (language === "hinglish") {
+    return `Namaste! Aapka ${brand} order (AWB ****${shortAwb}, COD ₹${codAmount}) deliver nahi ho saka (${reasonEn[reason]}). Please non-Sunday date (${dateStr}) & slot, updated address + 6-digit pincode, ya prepaid option batayein. Opt-out ke liye STOP reply karein.`
+  }
+  return `Hi! Your ${brand} order (AWB ****${shortAwb}, COD ₹${codAmount}) couldn't be delivered because ${reasonEn[reason]}. Please share a preferred non-Sunday date (${dateStr}) & slot, updated address + 6-digit pincode, or prepaid switch. Reply STOP to opt out.`
 }
 
 function parseDateSafe(val: unknown): string {
@@ -433,8 +518,16 @@ export function buildDatasetBundle({
           "General D2C"
       ).trim() || "General D2C"
 
-    const customerAlias =
-      String((nr && ndrMap.customer ? nr[ndrMap.customer] : "") || `Customer #${idx + 1}`).trim()
+    const rawCustVal = nr && ndrMap.customer ? nr[ndrMap.customer] : undefined
+    const customerAlias = (
+      (rawCustVal && typeof rawCustVal === "object"
+        ? String((rawCustVal as Record<string, unknown>).name ?? "")
+        : String(rawCustVal ?? "")) || `Customer #${idx + 1}`
+    ).trim()
+    const nestedAddr =
+      nr && nr.address && typeof nr.address === "object"
+        ? (nr.address as Record<string, unknown>)
+        : undefined
     const rawReason = String(
       (nr && ndrMap.reason_code ? nr[ndrMap.reason_code] : "") ||
         (nr && ndrMap.remark ? nr[ndrMap.remark] : "") ||
@@ -443,11 +536,13 @@ export function buildDatasetBundle({
     const courierRemark = String(nr && ndrMap.remark ? nr[ndrMap.remark] : "").trim()
     const pincodeRaw = String(
       (nr && ndrMap.pincode ? nr[ndrMap.pincode] : "") ||
+        (nestedAddr?.pincode ?? "") ||
         (cr && convoMap.pincode ? cr[convoMap.pincode] : "") ||
         ""
     ).replace(/\D/g, "")
     const cityRaw = String(
       (nr && ndrMap.city ? nr[ndrMap.city] : "") ||
+        (nestedAddr?.city ?? "") ||
         (cr && convoMap.city ? cr[convoMap.city] : "") ||
         ""
     ).trim()
@@ -467,27 +562,55 @@ export function buildDatasetBundle({
     const convoId = `upl-${awb}-${idx}`
     const messages = cr ? parseMessagesFromRow(cr, convoMap, convoId, createdIso) : []
 
-    if (messages.length === 0 && courierRemark) {
-      const { masked } = maskPii(courierRemark)
-      messages.push({
-        id: `${convoId}-ndr-note`,
-        conversation_id: convoId,
-        sender: "ai",
-        text_masked: `[NDR Report Remark] ${masked}`,
-        channel: "chat",
-        created_at: createdIso,
-      })
-    }
-
     const custText = messages
       .filter((m) => m.sender === "customer")
       .map((m) => m.text_masked)
       .join(" ")
     const allText = `${custText} ${courierRemark}`
+    const rawLangHint =
+      (cr && convoMap.language ? String(cr[convoMap.language] ?? "") : "") ||
+      (nr && nr.customer && typeof nr.customer === "object"
+        ? String((nr.customer as Record<string, unknown>).preferred_language ?? "")
+        : "")
     const language = detectLanguage(
       custText || allText,
-      cr && convoMap.language ? String(cr[convoMap.language] ?? "") : undefined
+      rawLangHint || undefined
     )
+    const normReason = normalizeReason(rawReason)
+
+    // Always attach pre-approved WhatsApp Business Template opening (honestly labeled, zero fake LLM call!)
+    const openingTs = new Date(
+      Math.max(0, new Date(createdIso).getTime() - 60_000)
+    ).toISOString()
+    messages.unshift({
+      id: `${convoId}-wa-template`,
+      conversation_id: convoId,
+      sender: "ai",
+      text_masked: buildWhatsappTemplateOpening(
+        brand,
+        awb,
+        codAmount,
+        normReason,
+        language
+      ),
+      channel: "chat",
+      intent_hint: "whatsapp_template",
+      created_at: openingTs,
+    })
+
+    // Show courier NDR remark as a subtle metadata note (NOT an orange AI message bubble!)
+    if (courierRemark) {
+      const { masked } = maskPii(courierRemark)
+      messages.splice(1, 0, {
+        id: `${convoId}-ndr-note`,
+        conversation_id: convoId,
+        sender: "ops",
+        text_masked: masked,
+        channel: "chat",
+        intent_hint: "ndr_remark",
+        created_at: createdIso,
+      })
+    }
     const statusRaw = String(
       (nr && ndrMap.status ? nr[ndrMap.status] : "") ||
         (cr && convoMap.status ? cr[convoMap.status] : "") ||
@@ -500,10 +623,12 @@ export function buildDatasetBundle({
     if (inferred.guardrails.includes("OPT_OUT_LOCKED")) stopLocks++
     if (inferred.fakeAttempt) fakeFlags++
 
-    const gold =
-      cr && convoMap.gold_action
-        ? normalizeGoldAction(String(cr[convoMap.gold_action] ?? ""))
-        : undefined
+    const rawGold = cr && convoMap.gold_action ? cr[convoMap.gold_action] : undefined
+    const goldStr =
+      rawGold && typeof rawGold === "object"
+        ? String((rawGold as Record<string, unknown>).action ?? "")
+        : String(rawGold ?? "")
+    const gold = goldStr ? normalizeGoldAction(goldStr) : undefined
     const explicitPred =
       cr && convoMap.predicted_action
         ? normalizeGoldAction(String(cr[convoMap.predicted_action] ?? ""))
@@ -588,58 +713,83 @@ export function buildDatasetBundle({
       updated_at: lastMsg?.created_at ?? createdIso,
       last_message_preview:
         lastMsg?.text_masked || courierRemark || "Imported NDR record",
-      pending_action: {
-        action: predAction,
-        summary: `Derived from uploaded dataset (${predAction})`,
-        confirmed: inferred.state === "RESOLVED",
-      },
+      pending_action:
+        inferred.state === "AWAITING_CONFIRMATION" || inferred.state === "RESOLVED"
+          ? {
+              action: predAction,
+              summary: `Dataset outcome: ${predAction.replace(/_/g, " ")}`,
+              confirmed: inferred.state === "RESOLVED",
+            }
+          : undefined,
       conversation_id: convoId,
       messages,
       timeline,
     })
   })
 
-  // Aggregate Hub Radar Hotspots
-  const hubMap = new Map<string, RadarHotspot>()
+  // Aggregate Hub Radar Hotspots with REAL differentiated RTO risk metrics
+  const hubAgg = new Map<
+    string,
+    {
+      hub: RadarHotspot
+      refusedCount: number
+      addrIssueCount: number
+      totalCount: number
+    }
+  >()
   shipments.forEach((s) => {
     const key = s.pincode && s.pincode !== "000000" ? s.pincode : s.city || "000000"
-    let hub = hubMap.get(key)
-    if (!hub) {
+    let entry = hubAgg.get(key)
+    if (!entry) {
       const geo = resolveIndianGeo(s.pincode, s.city)
-      hub = {
-        pincode: key,
-        city: geo.city,
-        hub_name: `${geo.city} Hub (${key})`,
-        lat: geo.lat,
-        lon: geo.lon,
-        healthy_count: 0,
-        active_count: 0,
-        fake_count: 0,
-        rto_rate_pct: 0,
-        severity: "healthy",
-        awbs: [],
+      entry = {
+        hub: {
+          pincode: key,
+          city: geo.city,
+          hub_name: `${geo.city} Hub (${key})`,
+          lat: geo.lat,
+          lon: geo.lon,
+          healthy_count: 0,
+          active_count: 0,
+          fake_count: 0,
+          rto_rate_pct: 0,
+          severity: "healthy",
+          awbs: [],
+        },
+        refusedCount: 0,
+        addrIssueCount: 0,
+        totalCount: 0,
       }
-      hubMap.set(key, hub)
+      hubAgg.set(key, entry)
     }
+    entry.totalCount++
+    if (s.reason_code === "CUSTOMER_REFUSED") entry.refusedCount++
+    if (s.reason_code === "ADDRESS_ISSUE") entry.addrIssueCount++
     if (s.fake_attempt_flag) {
-      hub.fake_count++
-      if (!hub.sample_complaint) hub.sample_complaint = s.last_message_preview
+      entry.hub.fake_count++
+      if (!entry.hub.sample_complaint) entry.hub.sample_complaint = s.last_message_preview
     } else if (s.state === "RESOLVED") {
-      hub.healthy_count++
+      entry.hub.healthy_count++
     } else {
-      hub.active_count++
+      entry.hub.active_count++
     }
-    if (hub.awbs.length < 10) hub.awbs.push(s.awb)
+    if (entry.hub.awbs.length < 10) entry.hub.awbs.push(s.awb)
   })
-  const hotspots = Array.from(hubMap.values()).map((h) => {
-    const total = h.healthy_count + h.active_count + h.fake_count || 1
-    const rto = +(((h.fake_count + h.active_count * 0.45) / total) * 100).toFixed(1)
+  const hotspots = Array.from(hubAgg.values()).map(({ hub: h, refusedCount, addrIssueCount, totalCount }) => {
+    const total = Math.max(1, totalCount)
+    // Real risk formula derived from actual failure reasons & flags (no flat 45% constant!)
+    const weightedRisk =
+      h.fake_count * 1.2 +
+      refusedCount * 0.9 +
+      addrIssueCount * 0.55 +
+      (total - h.healthy_count - refusedCount - addrIssueCount - h.fake_count) * 0.18
+    const rto = +((weightedRisk / total) * 100).toFixed(1)
     return {
       ...h,
-      rto_rate_pct: Math.min(95, Math.max(5, rto)),
-      severity: (h.fake_count >= 2
+      rto_rate_pct: Math.min(92, Math.max(6, rto)),
+      severity: (h.fake_count >= 2 || rto >= 36
         ? "hotspot"
-        : h.fake_count === 1 || h.active_count > h.healthy_count
+        : h.fake_count === 1 || rto >= 26
           ? "active"
           : "healthy") as RadarHotspot["severity"],
     }

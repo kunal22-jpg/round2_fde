@@ -20,10 +20,8 @@ import { formatInr, LANGUAGE_SHORT, REASON_LABELS } from "@/lib/format"
 import { useOpsStore } from "@/lib/ops-store"
 import type { RadarHotspot, ShipmentRecord } from "@/lib/types"
 
-const TILE_LIGHT =
-  "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png"
-const TILE_DARK =
-  "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+// Free keyless OpenStreetMap tiles (no CARTO API KEY REQUIRED watermark!)
+const TILE_OSM = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 
 export default function RadarPage() {
   const navigate = useNavigate()
@@ -47,6 +45,8 @@ export default function RadarPage() {
   const [filterMode, setFilterMode] = React.useState<
     "all" | "hotspot" | "active" | "healthy"
   >("all")
+  const [showHeatmap, setShowHeatmap] = React.useState(true)
+  const heatLayerRef = React.useRef<L.LayerGroup | null>(null)
 
   const isDark = React.useMemo(() => {
     if (theme === "dark") return true
@@ -82,10 +82,11 @@ export default function RadarPage() {
       zoomControl: false,
     })
     L.control.zoom({ position: "topright" }).addTo(map)
-    tileRef.current = L.tileLayer(isDark ? TILE_DARK : TILE_LIGHT, {
-      attribution: "&copy; OpenStreetMap &copy; CARTO",
+    tileRef.current = L.tileLayer(TILE_OSM, {
+      attribution: "&copy; OpenStreetMap contributors",
       maxZoom: 18,
     }).addTo(map)
+    heatLayerRef.current = L.layerGroup().addTo(map)
     markersRef.current = L.layerGroup().addTo(map)
     mapRef.current = map
 
@@ -97,13 +98,16 @@ export default function RadarPage() {
       map.remove()
       mapRef.current = null
       tileRef.current = null
+      heatLayerRef.current = null
       markersRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   React.useEffect(() => {
-    tileRef.current?.setUrl(isDark ? TILE_DARK : TILE_LIGHT)
+    const el = mapContainerRef.current
+    if (!el) return
+    el.style.filter = isDark ? "invert(0.92) hue-rotate(180deg) brightness(0.92)" : ""
   }, [isDark])
 
   const visibleHotspots = React.useMemo(() => {
@@ -135,6 +139,40 @@ export default function RadarPage() {
       block: "nearest",
     })
   }, [])
+
+  // Proportional failure-intensity heatmap layer
+  React.useEffect(() => {
+    const hg = heatLayerRef.current
+    if (!hg) return
+    hg.clearLayers()
+    if (!showHeatmap) return
+    const maxScore = Math.max(
+      1,
+      ...visibleHotspots.map((h) => h.fake_count * 4 + h.active_count + h.rto_rate_pct * 0.4)
+    )
+    visibleHotspots.forEach((h) => {
+      const score = h.fake_count * 4 + h.active_count + h.rto_rate_pct * 0.4
+      const intensity = Math.min(1, score / maxScore)
+      const color =
+        intensity >= 0.72 ? "#e11d48" : intensity >= 0.42 ? "#f97316" : "#10b981"
+      L.circle([h.lat, h.lon], {
+        radius: 55_000 + intensity * 145_000,
+        stroke: false,
+        fillColor: color,
+        fillOpacity: 0.16 + intensity * 0.24,
+        interactive: false,
+      }).addTo(hg)
+      if (intensity >= 0.6) {
+        L.circle([h.lat, h.lon], {
+          radius: 28_000 + intensity * 55_000,
+          stroke: false,
+          fillColor: color,
+          fillOpacity: 0.28 + intensity * 0.22,
+          interactive: false,
+        }).addTo(hg)
+      }
+    })
+  }, [visibleHotspots, showHeatmap])
 
   // Pill-style Places Map markers synced with selection & hover
   React.useEffect(() => {
@@ -275,6 +313,17 @@ export default function RadarPage() {
                 {btn.label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setShowHeatmap((v) => !v)}
+              className={`cursor-pointer rounded-full px-3 py-1.5 text-xs font-semibold transition ${
+                showHeatmap
+                  ? "bg-rose-600 text-white"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Heatmap {showHeatmap ? "ON" : "OFF"}
+            </button>
           </div>
         </div>
 
@@ -325,7 +374,11 @@ export default function RadarPage() {
                     <span className={`qz-tag ${tag.cls}`}>{tag.label}</span>
                   </div>
 
-                  <div className="flex items-center gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-mono font-semibold text-foreground">
+                      {h.healthy_count + h.active_count + h.fake_count} cases
+                    </span>
+                    <span className="text-muted-foreground">·</span>
                     <span className="font-mono font-semibold text-[#be123c] dark:text-[#fda4af]">
                       {h.fake_count} flags
                     </span>

@@ -248,21 +248,21 @@ export default function EvalsPage() {
               </div>
             </CardHeader>
             <CardContent className="overflow-x-auto">
-              <Table>
+              <Table className="w-full table-fixed">
                 <TableHeader>
                   <TableRow>
-                    <TableHead>AWB</TableHead>
-                    <TableHead>Lang</TableHead>
-                    <TableHead>Expected</TableHead>
-                    <TableHead>Predicted</TableHead>
-                    <TableHead>Customer Snippet</TableHead>
+                    <TableHead className="w-[92px]">AWB</TableHead>
+                    <TableHead className="w-[74px]">Lang</TableHead>
+                    <TableHead className="w-[126px]">Expected</TableHead>
+                    <TableHead className="w-[130px]">Predicted</TableHead>
+                    <TableHead className="w-[34%]">Customer Snippet</TableHead>
                     <TableHead>Diagnosis</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {evalData.failures.map((fail) => (
                     <TableRow key={fail.id}>
-                      <TableCell className="font-mono text-xs font-medium">
+                      <TableCell className="truncate font-mono text-xs font-medium">
                         {fail.awb}
                       </TableCell>
                       <TableCell>
@@ -286,10 +286,10 @@ export default function EvalsPage() {
                           {ACTION_LABELS[fail.predicted_action]}
                         </Badge>
                       </TableCell>
-                      <TableCell className="max-w-xs text-xs">
+                      <TableCell className="overflow-hidden whitespace-normal break-words pr-4 text-xs leading-relaxed">
                         “{fail.customer_snippet}”
                       </TableCell>
-                      <TableCell className="max-w-xs text-xs text-muted-foreground">
+                      <TableCell className="overflow-hidden whitespace-normal break-words text-xs leading-relaxed text-muted-foreground">
                         {fail.reason}
                       </TableCell>
                     </TableRow>
