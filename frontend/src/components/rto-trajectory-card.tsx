@@ -68,7 +68,7 @@ function ActiveDot({ cx: x, cy: y }: { cx?: number; cy?: number }) {
 }
 
 export function RtoTrajectoryCard({
-  data = DEFAULT_RTO_DATA,
+  data,
   title = "RTO Rate Reduction",
 }: {
   data?: RtoPoint[]
@@ -76,11 +76,11 @@ export function RtoTrajectoryCard({
 }) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
   const gradientId = useId()
-
-  const latest = data[data.length - 1]
+  const series = data && data.length > 0 ? data : DEFAULT_RTO_DATA
+  const latest = series[series.length - 1]
   const point =
-    activeIndex !== null && activeIndex >= 0 && activeIndex < data.length
-      ? data[activeIndex]
+    activeIndex !== null && activeIndex >= 0 && activeIndex < series.length
+      ? series[activeIndex]
       : null
 
   const headlineValue = point ? point.current : latest.current
@@ -89,8 +89,8 @@ export function RtoTrajectoryCard({
   const label = point ? point.fullLabel : title
   const display = useAnimatedNumber(headlineValue)
 
-  const yMax = Math.max(...data.map((d) => Math.max(d.current, d.previous)))
-  const yMin = Math.min(...data.map((d) => Math.min(d.current, d.previous)))
+  const yMax = Math.max(...series.map((d) => Math.max(d.current, d.previous)))
+  const yMin = Math.min(...series.map((d) => Math.min(d.current, d.previous)))
 
   return (
     <section className="flex h-[344px] min-w-0 flex-1 flex-col gap-5 rounded-[24px] border border-border bg-card p-5 shadow-2xs">
@@ -116,21 +116,21 @@ export function RtoTrajectoryCard({
           </div>
           <p className="text-xs text-muted-foreground tabular-nums">
             {comparison.toFixed(1)}% manual baseline{" "}
-            {point ? "that week" : "(target < 24%)"}
+            {point ? "that period" : "(target < 24%)"}
           </p>
         </div>
 
         <dl className="flex shrink-0 items-center gap-4 text-xs font-medium text-muted-foreground">
           <div className="flex items-center gap-1.5">
             <span className="size-2 rounded-full bg-primary" aria-hidden />
-            <dt>AI Pilot</dt>
+            <dt>Actual</dt>
           </div>
           <div className="flex items-center gap-1.5">
             <span
               className="size-2 rounded-full bg-muted-foreground/45"
               aria-hidden
             />
-            <dt>Manual Baseline</dt>
+            <dt>31% Baseline</dt>
           </div>
         </dl>
       </div>
@@ -139,7 +139,7 @@ export function RtoTrajectoryCard({
       <div className="min-h-0 w-full flex-1">
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
-            data={data}
+            data={series}
             margin={{ top: 6, right: 8, bottom: 0, left: 0 }}
             onMouseMove={(state) => {
               const index = Number(state?.activeTooltipIndex)

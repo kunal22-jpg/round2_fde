@@ -20,6 +20,7 @@ import {
   getShipments,
   raiseSupportTicket,
   submitLiveCustomerChat,
+  subscribeCrossTabSync,
 } from "@/lib/api"
 import { useOpsStore } from "@/lib/ops-store"
 import type { ShipmentRecord } from "@/lib/types"
@@ -64,6 +65,14 @@ export default function CustomerChatPage() {
   const [offerTicket, setOfferTicket] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
   const endRef = React.useRef<HTMLDivElement>(null)
+
+  // Instant cross-tab sync so /queue in Tab 1 and /chat in Tab 2 mirror each other in 0ms!
+  React.useEffect(() => {
+    return subscribeCrossTabSync(() => {
+      bumpVersion()
+      void refreshKpis()
+    })
+  }, [bumpVersion, refreshKpis])
 
   // Re-sync ALL shipments IMMEDIATELY whenever Demo/Uploaded toggles OR Ops/Customer updates a message
   // Most recently chatted (live AI / Ops) threads ALWAYS float to the top!
@@ -180,10 +189,30 @@ export default function CustomerChatPage() {
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
               <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground" />
-              <input
+            <input
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search AWB, brand, city, name..."
+                onChange={(e) => {
+                  const val = e.target.value
+                  setSearchQuery(val)
+                  const q = val.trim().toLowerCase()
+                  if (q) {
+                    const match =
+                      allShipments.find((s) => s.awb.toLowerCase() === q) ||
+                      allShipments.find((s) => s.awb.toLowerCase().includes(q)) ||
+                      allShipments.find((s) =>
+                        `${s.awb} ${s.brand} ${s.customer_alias} ${s.city} ${s.pincode} ${s.language} ${s.state}`
+                          .toLowerCase()
+                          .includes(q)
+                      )
+                    if (match) {
+                      setSelectedAwb(match.awb)
+                      setLastMeta(null)
+                      setOfferTicket(false)
+                      setError(null)
+                    }
+                  }
+                }}
+                placeholder="Type AWB (e.g. 285), brand, city..."
                 className="h-9 w-56 rounded-full border border-border bg-card pr-7 pl-8 text-xs outline-none focus:border-primary"
               />
               {searchQuery && (
@@ -256,16 +285,9 @@ export default function CustomerChatPage() {
             </div>
 
             <div className="flex-1 space-y-2.5 overflow-y-auto bg-[#efeae2] p-4 dark:bg-zinc-900/60">
-              {(active?.messages || []).map((m) => {
-                if (m.intent_hint === "ndr_remark") {
-                  return (
-                    <div key={m.id} className="flex justify-center">
-                      <span className="rounded-full bg-zinc-200/80 px-3 py-1 text-[10px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                        Courier NDR note: {m.text_masked}
-                      </span>
-                    </div>
-                  )
-                }
+              {(active?.messages || [])
+                .filter((m) => m.intent_hint !== "ndr_remark")
+                .map((m) => {
                 const isCustomer = m.sender === "customer"
                 const isOps = m.sender === "ops"
                 const isTemplate = m.intent_hint === "whatsapp_template"
@@ -304,8 +326,12 @@ export default function CustomerChatPage() {
                   </div>
                 )
               })}
-              {/* Structured Confirmation Card before TMS write-back */}
-              {active?.state === "AWAITING_CONFIRMATION" && active.pending_action && (
+              {/* Structured Confirmation Card ONLY for real confirmable actions (never 'no promise' / 'redirect'!) */}
+              {active?.state === "AWAITING_CONFIRMATION" &&
+                active.pending_action &&
+                ["reattempt", "address_update", "prepaid", "rto"].includes(
+                  active.pending_action.action
+                ) && (
                 <div className="mx-auto max-w-[90%] rounded-2xl border border-emerald-300 bg-white p-3.5 shadow-sm dark:border-emerald-700 dark:bg-zinc-800">
                   <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
                     Confirm delivery details before saving
@@ -336,7 +362,7 @@ export default function CustomerChatPage() {
                     <button
                       type="button"
                       disabled={sending}
-                      onClick={() => void sendCustomerText("Change details")}
+                      onClick={() => void sendCustomerText("I want to change the details. Please ask me what to update.")}
                       className="cursor-pointer rounded-full border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted"
                     >
                       Change

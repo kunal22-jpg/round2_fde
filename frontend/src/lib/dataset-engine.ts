@@ -123,8 +123,9 @@ export function maskPii(raw: string): { masked: string; didMask: boolean } {
     masked = masked.replace(/\b(?:\+?91[-\s]?)?[6-9]\d{9}\b/g, "[PHONE_MASKED]")
     didMask = true
   }
-  // Mask only house/flat/plot unit numbers (preserves street/colony/landmark readability)
-  const unitRe = /\b(?:house|flat|plot|h\.?\s*no\.?|door|room)\s*[:#\-]?\s*[A-Za-z0-9/\-]+/gi
+  // Mask only real house/flat/plot unit codes containing a digit (never plain words like "Flat number is missing")
+  const unitRe =
+    /\b(?:house|flat|plot|h\.?\s*no\.?|door|room)\s*(?:no\.?|number|#)?\s*[:#\-]?\s*(?=[A-Za-z0-9/\-]*\d)[A-Za-z0-9/\-]+\b/gi
   if (unitRe.test(masked)) {
     masked = masked.replace(unitRe, "[UNIT]")
     didMask = true
@@ -727,7 +728,7 @@ export function buildDatasetBundle({
     })
   })
 
-  // Aggregate Hub Radar Hotspots with REAL differentiated RTO risk metrics
+  // Aggregate Hub Radar Hotspots BY CITY (1 clean pin + 1 circle per city — ZERO stacked black shadows!)
   const hubAgg = new Map<
     string,
     {
@@ -735,18 +736,19 @@ export function buildDatasetBundle({
       refusedCount: number
       addrIssueCount: number
       totalCount: number
+      pincodes: Set<string>
     }
   >()
   shipments.forEach((s) => {
-    const key = s.pincode && s.pincode !== "000000" ? s.pincode : s.city || "000000"
-    let entry = hubAgg.get(key)
+    const geo = resolveIndianGeo(s.pincode, s.city)
+    const cityKey = geo.city || "India"
+    let entry = hubAgg.get(cityKey)
     if (!entry) {
-      const geo = resolveIndianGeo(s.pincode, s.city)
       entry = {
         hub: {
-          pincode: key,
+          pincode: s.pincode && s.pincode !== "000000" ? s.pincode : "City Hub",
           city: geo.city,
-          hub_name: `${geo.city} Hub (${key})`,
+          hub_name: `${geo.city} Cluster`,
           lat: geo.lat,
           lon: geo.lon,
           healthy_count: 0,
@@ -759,9 +761,11 @@ export function buildDatasetBundle({
         refusedCount: 0,
         addrIssueCount: 0,
         totalCount: 0,
+        pincodes: new Set<string>(),
       }
-      hubAgg.set(key, entry)
+      hubAgg.set(cityKey, entry)
     }
+    if (s.pincode && s.pincode !== "000000") entry.pincodes.add(s.pincode)
     entry.totalCount++
     if (s.reason_code === "CUSTOMER_REFUSED") entry.refusedCount++
     if (s.reason_code === "ADDRESS_ISSUE") entry.addrIssueCount++
@@ -775,25 +779,33 @@ export function buildDatasetBundle({
     }
     if (entry.hub.awbs.length < 10) entry.hub.awbs.push(s.awb)
   })
-  const hotspots = Array.from(hubAgg.values()).map(({ hub: h, refusedCount, addrIssueCount, totalCount }) => {
+  const hotspotRows = Array.from(hubAgg.values()).map(({ hub: h, refusedCount, addrIssueCount, totalCount, pincodes }) => {
     const total = Math.max(1, totalCount)
-    // Real risk formula derived from actual failure reasons & flags (no flat 45% constant!)
     const weightedRisk =
       h.fake_count * 1.2 +
       refusedCount * 0.9 +
       addrIssueCount * 0.55 +
       (total - h.healthy_count - refusedCount - addrIssueCount - h.fake_count) * 0.18
-    const rto = +((weightedRisk / total) * 100).toFixed(1)
+    const rto = +Math.min(92, Math.max(6, (weightedRisk / total) * 100)).toFixed(1)
+    const hubLabel = pincodes.size > 0 ? `${h.city} (${pincodes.size} pincodes)` : `${h.city} Hub`
     return {
       ...h,
-      rto_rate_pct: Math.min(92, Math.max(6, rto)),
-      severity: (h.fake_count >= 2 || rto >= 36
-        ? "hotspot"
-        : h.fake_count === 1 || rto >= 26
-          ? "active"
-          : "healthy") as RadarHotspot["severity"],
+      hub_name: hubLabel,
+      rto_rate_pct: rto,
+      severity: "healthy" as RadarHotspot["severity"],
     }
   })
+  // Only mark genuine max-attention hubs as Flagged (fake flags OR top 20% highest-risk hubs!)
+  const sortedRisks = [...hotspotRows].map((h) => h.rto_rate_pct).sort((a, b) => b - a)
+  const highThreshold = Math.max(42, sortedRisks[Math.min(sortedRisks.length - 1, Math.max(0, Math.floor(sortedRisks.length * 0.25)))] ?? 42)
+  const hotspots = hotspotRows.map((h) => ({
+    ...h,
+    severity: (h.fake_count >= 2 || h.rto_rate_pct >= highThreshold
+      ? "hotspot"
+      : h.fake_count === 1 || h.rto_rate_pct >= 24
+        ? "active"
+        : "healthy") as RadarHotspot["severity"],
+  }))
 
   // Aggregate Brands (preserving user-edited overrides from localStorage)
   const overrides = getBrandOverrides()

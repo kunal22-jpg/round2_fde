@@ -55,7 +55,7 @@ export interface UploadedDatasetBundle {
 }
 
 const DB_NAME = "dellivery-ndr-datasets"
-const DB_VERSION = 4
+const DB_VERSION = 5
 const STORE_NAME = "datasets"
 const ACTIVE_KEY = "active"
 const FREIGHT_KEY = "dellivery-freight-cost-inr"

@@ -140,39 +140,43 @@ export default function RadarPage() {
     })
   }, [])
 
-  // Proportional failure-intensity heatmap layer
+  // Restrained, data-calibrated risk overlay (no giant uniform glowing red blobs!)
   React.useEffect(() => {
     const hg = heatLayerRef.current
     if (!hg) return
     hg.clearLayers()
     if (!showHeatmap) return
-    const maxScore = Math.max(
-      1,
-      ...visibleHotspots.map((h) => h.fake_count * 4 + h.active_count + h.rto_rate_pct * 0.4)
-    )
+
     visibleHotspots.forEach((h) => {
-      const score = h.fake_count * 4 + h.active_count + h.rto_rate_pct * 0.4
-      const intensity = Math.min(1, score / maxScore)
-      const color =
-        intensity >= 0.72 ? "#e11d48" : intensity >= 0.42 ? "#f97316" : "#10b981"
-      L.circle([h.lat, h.lon], {
-        radius: 55_000 + intensity * 145_000,
-        stroke: false,
+      const cases = h.healthy_count + h.active_count + h.fake_count
+      const rto = h.rto_rate_pct
+      const isHigh = h.severity === "hotspot"
+      const isElevated = h.severity === "active"
+      // Only high-attention hubs show crimson; normal hubs stay calm teal/amber
+      const color = isHigh ? "#dc2626" : isElevated ? "#d97706" : "#0d9488"
+      const volFactor = Math.min(1, Math.log10(Math.max(1, cases) + 1) / 2.4)
+      const radiusM = (isHigh ? 28_000 : isElevated ? 20_000 : 14_000) + volFactor * 26_000
+      const fillOpacity = isHigh ? 0.34 : isElevated ? 0.18 : 0.10
+
+      const circle = L.circle([h.lat, h.lon], {
+        radius: radiusM,
+        color,
+        weight: isHigh ? 1.5 : 1,
+        opacity: isHigh ? 0.65 : 0.35,
         fillColor: color,
-        fillOpacity: 0.16 + intensity * 0.24,
-        interactive: false,
-      }).addTo(hg)
-      if (intensity >= 0.6) {
-        L.circle([h.lat, h.lon], {
-          radius: 28_000 + intensity * 55_000,
-          stroke: false,
-          fillColor: color,
-          fillOpacity: 0.28 + intensity * 0.22,
-          interactive: false,
-        }).addTo(hg)
-      }
+        fillOpacity,
+      })
+      circle.bindTooltip(
+        `<div style="font-family:system-ui;font-size:11px;line-height:1.4;">
+          <strong>${h.city}</strong> (${h.pincode})<br/>
+          Cases: <b>${cases}</b> · Flags: <b>${h.fake_count}</b> · RTO risk: <b>${rto}%</b>
+        </div>`,
+        { direction: "top", sticky: true }
+      )
+      circle.on("click", () => focusHub(h, true))
+      circle.addTo(hg)
     })
-  }, [visibleHotspots, showHeatmap])
+  }, [visibleHotspots, showHeatmap, focusHub])
 
   // Pill-style Places Map markers synced with selection & hover
   React.useEffect(() => {
@@ -234,7 +238,7 @@ export default function RadarPage() {
         className: "",
         html: `<div style="position:relative;display:inline-flex;align-items:center;justify-content:center;transform:translate(-50%,-50%) scale(${scale});transition:transform .2s cubic-bezier(.22,1.3,.36,1);cursor:pointer;">
           ${pulse}
-          <span style="position:relative;display:inline-flex;align-items:center;gap:5px;padding:5px 11px;border-radius:9999px;background:${bg};color:${fg};font-family:'Lato',system-ui,sans-serif;font-size:12px;font-weight:700;white-space:nowrap;border:2px solid #fff;box-shadow:0 6px 18px rgb(31 25 22 / ${isSelected ? 0.28 : 0.14});">
+          <span style="position:relative;display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:9999px;background:${bg};color:${fg};font-family:'Lato',system-ui,sans-serif;font-size:11.5px;font-weight:700;white-space:nowrap;border:1.5px solid #fff;box-shadow:0 3px 10px rgb(31 25 22 / ${isSelected ? 0.24 : 0.12});">
             <span style="width:6px;height:6px;border-radius:9999px;background:${dotBg};"></span>
             ${label}
           </span>
@@ -318,13 +322,29 @@ export default function RadarPage() {
               onClick={() => setShowHeatmap((v) => !v)}
               className={`cursor-pointer rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                 showHeatmap
-                  ? "bg-rose-600 text-white"
+                  ? "bg-foreground text-background"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              Heatmap {showHeatmap ? "ON" : "OFF"}
+              Risk Layer {showHeatmap ? "ON" : "OFF"}
             </button>
           </div>
+          {showHeatmap && (
+            <div className="pointer-events-auto flex items-center gap-2.5 rounded-full bg-card/95 px-3 py-1.5 text-[10px] font-medium text-muted-foreground shadow-lg backdrop-blur">
+              <span className="inline-flex items-center gap-1">
+                <span className="size-2 rounded-full bg-teal-600" />
+                Low &lt;22%
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="size-2 rounded-full bg-amber-600" />
+                Elevated 22–34%
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="size-2 rounded-full bg-red-600" />
+                High ≥35% RTO
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Floating Bottom Horizontal Place-Cards Carousel (synced with map pins) */}

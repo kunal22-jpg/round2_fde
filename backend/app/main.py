@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -64,6 +65,9 @@ async def lifespan(app: FastAPI):
         groq_model=settings.groq_model,
         gemini_api_key=settings.gemini_api_key,
         gemini_model=settings.gemini_model,
+        elevenlabs_api_key=settings.elevenlabs_api_key,
+        elevenlabs_voice_id=settings.elevenlabs_voice_id,
+        elevenlabs_model=settings.elevenlabs_model,
         timeout_seconds=settings.sarvam_timeout_seconds,
     )
     cloudinary = CloudinaryService(
@@ -106,6 +110,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Dellivery NDR Rescue API", version="2.0.0", lifespan=lifespan)
 
 settings = get_settings()
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

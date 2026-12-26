@@ -190,6 +190,8 @@ export interface EvalSummary {
 export interface VoiceTurnResponse {
   transcript: string
   agent_text: string
+  audio_base64?: string | null
+  audio_url?: string | null
   detected_language: LanguageCode
   stt_ms: number
   tts_ms: number
@@ -198,6 +200,14 @@ export interface VoiceTurnResponse {
   tms_action?: string
   guardrail_note?: string
   completed?: boolean
+}
+
+export interface ResolutionMixDatum {
+  label: string
+  count: number
+  pct: number
+  avgMins: string
+  cost: string
 }
 
 export interface OverviewAnalytics {
@@ -224,6 +234,7 @@ export interface OverviewAnalytics {
     reach_pct: number
     median_mins: number
   }[]
+  resolution_mix?: ResolutionMixDatum[]
 }
 
 export interface ShipmentFilters {

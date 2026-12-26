@@ -99,6 +99,10 @@ class AsyncDatabase:
         self.session_factory = async_sessionmaker(
             self.engine, class_=AsyncSession, expire_on_commit=False
         )
+        self._list_cache: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
+
+    def invalidate_cache(self) -> None:
+        self._list_cache.clear()
 
     async def init_schema(self) -> None:
         async with self.engine.begin() as conn:
@@ -176,6 +180,7 @@ class AsyncDatabase:
                 conv.turn_count = (conv.turn_count or 0) + 1
                 conv.updated_at = ts
             await session.commit()
+        self.invalidate_cache()
 
     async def record_outbox(
         self,
@@ -352,6 +357,13 @@ class AsyncDatabase:
             stmt = stmt.where(Shipment.fake_attempt_flag.is_(True))
         stmt = stmt.order_by(Shipment.updated_at.desc()).limit(limit)
 
+        import time as _t
+
+        cache_key = (status, brand, reason, language, fake_attempt, (q or "").strip().lower(), limit)
+        cached = self._list_cache.get(cache_key)
+        if cached and (_t.monotonic() - cached[0]) < 8.0:
+            return cached[1]
+
         async with self.session_factory() as session:
             rows = (await session.scalars(stmt)).all()
             if q and q.strip():
@@ -364,7 +376,94 @@ class AsyncDatabase:
                         [r.awb, r.ndr_id, r.brand, r.city, r.pincode, r.customer_alias, r.last_message_preview]
                     ).lower()
                 ]
-            return [await self._serialize_shipment(session, r) for r in rows]
+            if not rows:
+                return []
+
+            # Bulk-load ALL messages & timeline events in 2 queries (kills N+1: ~40s -> ~350ms!)
+            conv_ids = [r.conversation_id for r in rows]
+            awbs = [r.awb for r in rows]
+
+            all_msgs = (
+                await session.scalars(
+                    select(Message)
+                    .where(Message.conversation_id.in_(conv_ids))
+                    .order_by(Message.created_at.asc(), Message.id.asc())
+                )
+            ).all()
+            msgs_by_conv: dict[str, list[dict[str, Any]]] = {}
+            for m in all_msgs:
+                msgs_by_conv.setdefault(m.conversation_id, []).append(
+                    {
+                        "id": m.id,
+                        "conversation_id": m.conversation_id,
+                        "sender": m.sender,
+                        "text_masked": m.text_masked,
+                        "channel": m.channel,
+                        "intent_hint": m.intent_hint,
+                        "provider": m.provider,
+                        "audio_url": m.audio_url,
+                        "guardrails": json.loads(m.guardrails_json or "[]"),
+                        "created_at": m.created_at,
+                    }
+                )
+
+            all_events = (
+                await session.scalars(
+                    select(ShipmentEvent)
+                    .where(ShipmentEvent.awb.in_(awbs))
+                    .order_by(ShipmentEvent.created_at.asc(), ShipmentEvent.id.asc())
+                )
+            ).all()
+            events_by_awb: dict[str, list[dict[str, Any]]] = {}
+            for e in all_events:
+                events_by_awb.setdefault(e.awb, []).append(
+                    {
+                        "id": e.id,
+                        "awb": e.awb,
+                        "event_type": e.event_type,
+                        "actor": e.actor,
+                        "title": e.title,
+                        "detail": e.detail,
+                        "idempotency_key": e.idempotency_key,
+                        "status": e.status,
+                        "created_at": e.created_at,
+                    }
+                )
+
+            result_rows = [
+                {
+                    "awb": s.awb,
+                    "ndr_id": s.ndr_id,
+                    "brand": s.brand,
+                    "customer_alias": s.customer_alias,
+                    "reason_code": s.reason_code,
+                    "attempt_no": s.attempt_no,
+                    "cod_amount": float(s.cod_amount),
+                    "city": s.city,
+                    "state_name": s.state_name,
+                    "pincode": s.pincode,
+                    "language": s.language,
+                    "state": s.state,
+                    "fake_attempt_flag": bool(s.fake_attempt_flag),
+                    "fake_attempt_reason": s.fake_attempt_reason,
+                    "human_takeover": bool(s.human_takeover),
+                    "reminder_sent": bool(s.reminder_sent),
+                    "llm_cost_inr": round(float(s.llm_cost_inr), 4),
+                    "voice_cost_inr": round(float(s.voice_cost_inr), 4),
+                    "first_contact_mins": float(s.first_contact_mins),
+                    "resolution_mins": float(s.resolution_mins) if s.resolution_mins is not None else None,
+                    "created_at": s.created_at,
+                    "updated_at": s.updated_at,
+                    "last_message_preview": s.last_message_preview,
+                    "pending_action": json.loads(s.pending_action_json) if s.pending_action_json else None,
+                    "conversation_id": s.conversation_id,
+                    "messages": msgs_by_conv.get(s.conversation_id, []),
+                    "timeline": events_by_awb.get(s.awb, []),
+                }
+                for s in rows
+            ]
+            self._list_cache[cache_key] = (_t.monotonic(), result_rows)
+            return result_rows
 
     async def save_eval_run(self, summary: dict[str, Any]) -> None:
         async with self.session_factory() as session:

@@ -23,6 +23,15 @@ def test_mask_pii_leaves_pincode_alone():
     assert "560038" in masked
 
 
+def test_mask_pii_unit_codes_only():
+    masked, changed = mask_pii("Flat number is missing. Full address: Flat 302, House no. 14B, Shanti Apartments", mask_address_line=True)
+    assert changed is True
+    assert "Flat number is missing" in masked
+    assert "Flat 302" not in masked
+    assert "14B" not in masked
+    assert "[ADDR_UNIT]" in masked
+
+
 def test_false_promise_detection():
     assert contains_false_promise("I will give you a 20% discount today!") is True
     assert contains_false_promise("We can process your refund right now.") is True

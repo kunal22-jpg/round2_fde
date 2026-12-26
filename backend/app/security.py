@@ -51,8 +51,9 @@ def mask_pii(text: str, mask_address_line: bool = False) -> tuple[str, bool]:
     masked = _AADHAAR_RE.sub("[AADHAAR]", masked)
     masked = _PHONE_RE.sub("[PHONE]", masked)
     if mask_address_line and len(masked) > 12:
+        # Only mask real unit identifiers containing at least one digit (never "Flat number is missing")
         masked = re.sub(
-            r"\b(?:flat|house|h\.?\s*no\.?|plot|door|room)\s*[:#\-]?\s*[A-Za-z0-9/\-]+",
+            r"\b(?:flat|house|h\.?\s*no\.?|plot|door|room)\s*(?:no\.?|number|#)?\s*[:#\-]?\s*(?=[A-Za-z0-9/\-]*\d)[A-Za-z0-9/\-]+\b",
             "[ADDR_UNIT]",
             masked,
             flags=re.I,

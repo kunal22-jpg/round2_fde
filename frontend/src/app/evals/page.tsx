@@ -60,12 +60,18 @@ export default function EvalsPage() {
     if (running) return
     setRunning(true)
     try {
-      const result = await runEvalHarness()
+      const result = await runEvalHarness(20)
       setEvalData(result)
       toast.add({
         type: "success",
-        title: "300-chat evaluation completed",
+        title: `Live Sarvam eval finished (${result.total_chats} chats)`,
         description: `Outcome accuracy ${result.overall_accuracy_pct}% (${result.passed_chats}/${result.total_chats} passed) · ${formatInr(result.total_run_cost_inr, 2)} total cost.`,
+      })
+    } catch (err) {
+      toast.add({
+        type: "error",
+        title: "Live eval failed",
+        description: err instanceof Error ? err.message : "Check Sarvam API server.",
       })
     } finally {
       setRunning(false)
@@ -75,18 +81,18 @@ export default function EvalsPage() {
   return (
     <BaseLayout
       title="Eval Lab (G1)"
-      description="Live accuracy scorecard across the 300 gold conversations in sample_conversations.jsonl."
+      description="Live Sarvam 105B accuracy scorecard on sample_conversations.jsonl (runs 30 live chats by default to protect API credits)."
       headerAction={
         <Button size="sm" disabled={running} onClick={() => void handleRunEval()}>
           {running ? (
             <>
               <Loader2 className="size-3.5 animate-spin" data-icon="inline-start" />
-              Running 300 chats...
+              Running live eval...
             </>
           ) : (
             <>
               <Play className="size-3.5" data-icon="inline-start" />
-              Run 300-Chat Eval
+              Run Live Eval (20 chats)
             </>
           )}
         </Button>
@@ -94,6 +100,20 @@ export default function EvalsPage() {
     >
       {evalData && (
         <>
+          {evalData.run_id === "none" && (
+            <div className="rounded-2xl border border-sky-500/30 bg-sky-500/10 px-4 py-3 text-xs text-sky-900 dark:text-sky-200">
+              <strong>No live eval run saved yet.</strong> Click{" "}
+              <strong>Run 300-Chat Eval</strong> above to execute real predictions
+              against <span className="font-mono">sample_conversations.jsonl</span>{" "}
+              and persist genuine accuracy metrics in Supabase.
+            </div>
+          )}
+          {evalData.model_stack.includes("Uploaded Eval") && (
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
+              <strong>Note:</strong> Showing client-side deterministic rule check on your uploaded file. Click{" "}
+              <strong>Run Live Eval (20 chats)</strong> above for real Sarvam 105B LLM predictions, cost, and mismatches.
+            </div>
+          )}
           {evalData.is_unlabeled && (
             <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300">
               <strong>Unlabeled Upload Detected:</strong> No{" "}

@@ -48,56 +48,7 @@ const STAGE_BAR_COLORS = [
   "#00d48a", // bright mint emerald
 ]
 
-const RESOLUTION_MIX = [
-  {
-    label: "Re-attempt",
-    count: 342,
-    pct: 35,
-    avgMins: "18m",
-    cost: "₹0.02",
-    icon: RefreshCw,
-  },
-  {
-    label: "Address Fix",
-    count: 186,
-    pct: 19,
-    avgMins: "22m",
-    cost: "₹0.03",
-    icon: MapPin,
-  },
-  {
-    label: "Prepaid UPI",
-    count: 140,
-    pct: 15,
-    avgMins: "14m",
-    cost: "₹0.02",
-    icon: CreditCard,
-  },
-  {
-    label: "Clean RTO",
-    count: 138,
-    pct: 14,
-    avgMins: "11m",
-    cost: "₹0.02",
-    icon: PackageX,
-  },
-  {
-    label: "Voice Rescue",
-    count: 96,
-    pct: 10,
-    avgMins: "41m",
-    cost: "₹1.31",
-    icon: PhoneCall,
-  },
-  {
-    label: "STOP / Guard",
-    count: 66,
-    pct: 7,
-    avgMins: "6m",
-    cost: "₹0.01",
-    icon: ShieldAlert,
-  },
-]
+const OUTCOME_ICONS = [RefreshCw, MapPin, CreditCard, PackageX, PhoneCall, ShieldAlert]
 
 export default function OverviewPage() {
   const navigate = useNavigate()
@@ -114,19 +65,45 @@ export default function OverviewPage() {
       setData(a)
       setBrands(b)
     })
-  }, [datasetVersion])
+  }, [datasetVersion, dataSource])
 
   const rtoOverride = getRtoCurveOverride()
   const resOverride = getResolutionMixOverride()
-  const activeResolutionMix = resOverride
-    ? resOverride.map((r, i) => ({
-        ...r,
-        icon: RESOLUTION_MIX[i % RESOLUTION_MIX.length].icon,
+
+  // Always derive RTO curve & resolution mix from real DB/uploaded data (zero hardcoded placeholders!)
+  const realRtoSeries = React.useMemo(() => {
+    if (rtoOverride && rtoOverride.length > 0) return rtoOverride
+    if (data?.rto_trend && data.rto_trend.length > 0) {
+      return data.rto_trend.map((pt) => ({
+        label: pt.week,
+        fullLabel: `Date ${pt.week}`,
+        current: pt.pilot_rto,
+        previous: pt.baseline_rto,
       }))
-    : RESOLUTION_MIX
-  const totalDispCount = resOverride
-    ? resOverride.reduce((s, r) => s + r.count, 0)
-    : 968
+    }
+    return undefined
+  }, [rtoOverride, data])
+
+  const activeResolutionMix = React.useMemo(() => {
+    const src =
+      resOverride && resOverride.length > 0
+        ? resOverride
+        : data?.resolution_mix ?? []
+    return src.map((r, i) => ({
+      ...r,
+      icon: OUTCOME_ICONS[i % OUTCOME_ICONS.length],
+    }))
+  }, [resOverride, data])
+
+  const totalDispCount = activeResolutionMix.reduce((s, r) => s + r.count, 0)
+
+  const actualRtoPct = React.useMemo(() => {
+    if (!kpis || kpis.total_ndrs === 0) return null
+    return +(100 - kpis.rescued_pct).toFixed(1)
+  }, [kpis])
+
+  const rtoDeltaPp =
+    actualRtoPct !== null ? +(actualRtoPct - 31.0).toFixed(1) : null
 
   const brandRoi = React.useMemo(() => {
     return [...brands]
@@ -182,13 +159,25 @@ export default function OverviewPage() {
           </CardHeader>
           <CardContent>
             <div className="flex items-baseline gap-2">
-              <span className="font-display text-2xl font-bold">23.8%</span>
-              <span className="text-xs font-semibold text-[#0f766e] dark:text-[#34d399]">
-                −7.2 pp vs 31%
+              <span className="font-display text-2xl font-bold">
+                {actualRtoPct !== null ? `${actualRtoPct.toFixed(1)}%` : "—"}
               </span>
+              {rtoDeltaPp !== null && (
+                <span
+                  className={`text-xs font-semibold ${
+                    rtoDeltaPp <= 0
+                      ? "text-[#0f766e] dark:text-[#34d399]"
+                      : "text-rose-600 dark:text-rose-400"
+                  }`}
+                >
+                  {rtoDeltaPp > 0 ? `+${rtoDeltaPp}` : rtoDeltaPp} pp vs 31%
+                </span>
+              )}
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Exceeds &lt;24% 4-week pilot target
+              {kpis
+                ? `${kpis.total_ndrs - kpis.rescued_count} unresolved of ${kpis.total_ndrs} live NDRs`
+                : "Loading live database metrics..."}
             </p>
           </CardContent>
         </Card>
@@ -202,14 +191,14 @@ export default function OverviewPage() {
           </CardHeader>
           <CardContent>
             <div className="font-display text-2xl font-bold">
-              {formatInr(kpis?.rto_savings_inr ?? 116900)}
+              {kpis ? formatInr(kpis.rto_savings_inr) : "—"}
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
               vs{" "}
               <span className="font-mono font-medium text-foreground">
-                {formatInr(kpis?.ai_spend_inr ?? 140.28, 2)}
+                {kpis ? formatInr(kpis.ai_spend_inr, 2) : "₹0.00"}
               </span>{" "}
-              Sarvam AI spend
+              AI spend ({kpis?.rescued_count ?? 0} rescued)
             </p>
           </CardContent>
         </Card>
@@ -224,14 +213,14 @@ export default function OverviewPage() {
           <CardContent>
             <div className="flex items-baseline gap-2">
               <span className="font-display text-2xl font-bold">
-                {kpis?.contacted_pct ?? 98.5}%
+                {kpis ? `${kpis.contacted_pct.toFixed(1)}%` : "—"}
               </span>
               <span className="text-xs font-semibold text-[#3d7bff]">
-                &lt; 30 min
+                {kpis ? `${kpis.contacted_count}/${kpis.total_ndrs}` : ""}
               </span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              Up from 35% manual spreadsheet calling
+              Target &lt;30m (up from 35% manual calling)
             </p>
           </CardContent>
         </Card>
@@ -246,12 +235,12 @@ export default function OverviewPage() {
           <CardContent>
             <div className="flex items-baseline gap-2">
               <span className="font-display text-2xl font-bold">
-                {formatInr(kpis?.avg_cost_inr ?? 0.21, 2)}
+                {kpis ? formatInr(kpis.avg_cost_inr, 2) : "—"}
               </span>
               <span className="text-xs text-muted-foreground">/ rescue</span>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">
-              85% chat (₹0.02) + 15% voice (₹1.31)
+              Target &lt; ₹10/rescue (finance SLA)
             </p>
           </CardContent>
         </Card>
@@ -263,8 +252,8 @@ export default function OverviewPage() {
           {/* 1. BoardUI RevenueChartCard-style RTO Trajectory */}
           <div data-tour="overview-rto" className="min-w-0">
             <RtoTrajectoryCard
-              title="RTO Rate Reduction"
-              data={rtoOverride ?? undefined}
+              title="Unresolved / RTO Rate (Live Data)"
+              data={realRtoSeries}
             />
           </div>
 

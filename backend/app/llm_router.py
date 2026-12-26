@@ -89,6 +89,9 @@ class MultiProviderLlmRouter:
         groq_model: str = "qwen/qwen3.8-27b",
         gemini_api_key: str = "",
         gemini_model: str = "gemini-4-hydrogen",
+        elevenlabs_api_key: str = "",
+        elevenlabs_voice_id: str = "EXAVITQu4vr4xnSDxMaL",
+        elevenlabs_model: str = "eleven_flash_v2_5",
         timeout_seconds: float = 18.0,
     ) -> None:
         self.sarvam_api_key = (sarvam_api_key or "").strip()
@@ -106,6 +109,9 @@ class MultiProviderLlmRouter:
 
         self.gemini_api_key = (gemini_api_key or "").strip()
         self.gemini_model = gemini_model
+        self.elevenlabs_api_key = (elevenlabs_api_key or "").strip()
+        self.elevenlabs_voice_id = elevenlabs_voice_id or "EXAVITQu4vr4xnSDxMaL"
+        self.elevenlabs_model = elevenlabs_model or "eleven_flash_v2_5"
         self.timeout_seconds = timeout_seconds
 
         self.active_provider: str = self._initial_provider_label()
@@ -126,6 +132,7 @@ class MultiProviderLlmRouter:
             "sarvam_configured": bool(self.sarvam_api_key),
             "groq_configured": bool(self.groq_api_key),
             "gemini_configured": bool(self.gemini_api_key),
+            "elevenlabs_configured": bool(self.elevenlabs_api_key),
             "last_errors": dict(self.provider_errors),
         }
 
@@ -373,24 +380,69 @@ class MultiProviderLlmRouter:
         text: str,
         language: str = "hinglish",
     ) -> tuple[str | None, float]:
-        if not self.sarvam_api_key or not text.strip():
+        """Fast natural TTS: ElevenLabs Flash v2.5 primary for all languages -> Sarvam Bulbul v4 Flash fallback."""
+        if not text.strip():
             return None, 0.0
-        lang_code = LANG_TO_BCP47.get(language, "hi-IN")
-        async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-            resp = await client.post(
-                f"{self.sarvam_base_url}/text-to-speech",
-                headers={
-                    "api-subscription-key": self.sarvam_api_key,
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "text": text[:2500],
-                    "language_code": lang_code,
-                    "model": self.sarvam_tts_model,
-                    "speaker": self.sarvam_tts_speaker,
-                },
-            )
-            if resp.status_code >= 400:
-                raise RuntimeError(f"Bulbul TTS HTTP {resp.status_code}: {resp.text[:160]}")
-            audios = resp.json().get("audios") or []
-            return (audios[0] if audios else None), COST_TTS_TURN_INR
+        import base64
+
+        async def _try_elevenlabs() -> tuple[str | None, float]:
+            if not self.elevenlabs_api_key:
+                return None, 0.0
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    resp = await client.post(
+                        "https://api.elevenlabs.io/v1/text-to-speech/CwhRBWXzGAHq8TQ4Fs17",
+                        params={"output_format": "mp3_22050_32"},
+                        headers={
+                            "xi-api-key": self.elevenlabs_api_key,
+                            "Content-Type": "application/json",
+                            "Accept": "audio/mpeg",
+                        },
+                        json={
+                            "text": text[:2000],
+                            "model_id": self.elevenlabs_model,
+                            "voice_settings": {
+                                "stability": 0.48,
+                                "similarity_boost": 0.78,
+                            },
+                        },
+                    )
+                    if resp.status_code < 400 and resp.content:
+                        return base64.b64encode(resp.content).decode("ascii"), 0.15
+                    logger.warning("ElevenLabs TTS returned %d: %s", resp.status_code, resp.text[:140])
+            except Exception as exc:
+                logger.warning("ElevenLabs TTS error: %s", exc)
+            return None, 0.0
+
+        async def _try_sarvam_bulbul() -> tuple[str | None, float]:
+            if not self.sarvam_api_key:
+                return None, 0.0
+            lang_code = LANG_TO_BCP47.get(language, "hi-IN")
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.post(
+                        f"{self.sarvam_base_url}/text-to-speech",
+                        headers={
+                            "api-subscription-key": self.sarvam_api_key,
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "text": text[:2500],
+                            "language_code": lang_code,
+                            "model": self.sarvam_tts_model,
+                            "speaker": self.sarvam_tts_speaker,
+                        },
+                    )
+                    if resp.status_code < 400:
+                        audios = resp.json().get("audios") or []
+                        if audios:
+                            return audios[0], COST_TTS_TURN_INR
+                    logger.warning("Bulbul TTS HTTP %d: %s", resp.status_code, resp.text[:140])
+            except Exception as exc:
+                logger.warning("Bulbul TTS error: %s", exc)
+            return None, 0.0
+
+        b64, cost = await _try_elevenlabs()
+        if b64:
+            return b64, cost
+        return await _try_sarvam_bulbul()

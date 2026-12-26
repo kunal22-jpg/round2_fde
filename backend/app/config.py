@@ -41,7 +41,12 @@ class Settings(BaseSettings):
     sarvam_tts_model: str = "bulbul:v4-flash"
     sarvam_tts_speaker: str = "aayan_hi_conversational"
     sarvam_translate_model: str = "mayura:v1"
-    sarvam_timeout_seconds: float = 6.5
+    sarvam_timeout_seconds: float = 4.5
+
+    # ElevenLabs Flash v2.5 (Ultra-low-latency primary TTS ~300ms -> Sarvam Bulbul fallback)
+    elevenlabs_api_key: str = ""
+    elevenlabs_voice_id: str = "EXAVITQu4vr4xnSDxMaL"
+    elevenlabs_model: str = "eleven_flash_v2_5"
 
     # Groq (Fallback #1)
     groq_api_key: str = ""

@@ -66,7 +66,7 @@ _ESCALATE_HUMAN_RE = re.compile(
     re.I,
 )
 _UNIT_EXTRACT_RE = re.compile(
-    r"\b((?:flat|house|h\.?\s*no\.?|plot|door|room)\s*[:#\-]?\s*[A-Za-z0-9/\-]+)",
+    r"\b((?:flat|house|h\.?\s*no\.?|plot|door|room)\s*(?:no\.?|number|#)?\s*[:#\-]?\s*(?=[A-Za-z0-9/\-]*\d)[A-Za-z0-9/\-]+\b)",
     re.I,
 )
 
@@ -86,6 +86,19 @@ def _matches_expected_script(text: str, language: str) -> bool:
     if lang == "ta":
         return has_ta
     return True
+
+
+def _clean_slot(raw: Any) -> str | None:
+    s = str(raw or "").strip().lower()
+    if s in ("", "null", "none", "n/a", "undefined"):
+        return None
+    if "morn" in s or "subah" in s:
+        return "morning"
+    if "even" in s or "shaam" in s or "sham" in s:
+        return "evening"
+    if "after" in s or "dopahar" in s:
+        return "afternoon"
+    return None
 
 
 def _is_complete_pending(pending: dict[str, Any] | None) -> bool:
@@ -427,6 +440,85 @@ class NdrAgentOrchestrator:
                 provider=self.llm.active_provider,
                 guardrails=guardrails,
                 language=shipment["language"],
+            )
+
+        # Immediate human handover request (saves LLM tokens & alerts Ops immediately)
+        if _ESCALATE_HUMAN_RE.search(masked_text):
+            lang_h = detect_script_hint(masked_text, shipment["language"])
+            esc_reply = {
+                "hi": "मैं आपकी चैट तुरंत हमारी सपोर्ट टीम (ऑप्स मैनेजर) को ट्रांसफर कर रहा हूँ। वे जल्द ही आपसे सीधे संपर्क करेंगे।",
+                "ta": "உங்கள் உரையாடலை உடனடியாக எங்கள் ஆதரவு குழுவிற்கு மாற்றுகிறேன். அவர்கள் விரைவில் தொடர்புகொள்வார்கள்.",
+                "en": "I'm transferring this conversation to our Ops support team right away. A human agent will reply shortly.",
+                "hinglish": "Main aapki chat turant hamari human Ops team ko transfer kar raha hoon. Ek agent aapse jaldi baat karega.",
+            }.get(lang_h, "I'm transferring this conversation to our Ops support team right away.")
+            await self.db.add_message(
+                conversation_id=conversation_id,
+                sender="ai",
+                text_masked=esc_reply,
+                channel=channel,
+                intent_hint="escalate_to_human",
+                provider="Policy Gate (Human Handover)",
+                guardrails=guardrails,
+                created_at=now,
+            )
+            async with self.db.session_factory() as session:
+                s = await session.get(Shipment, awb)
+                if s:
+                    s.state = "HANDED_TO_OPS"
+                    s.human_takeover = True
+                    s.last_message_preview = esc_reply[:120]
+                    s.updated_at = now
+                    await session.commit()
+            await self.db.append_event(
+                awb=awb,
+                event_type="HUMAN_TAKEOVER",
+                actor="customer",
+                title="Customer requested human agent",
+                detail="Escalated immediately with zero LLM tokens burned",
+                status="warn",
+                created_at=now,
+            )
+            return AgentResult(
+                replies=[esc_reply],
+                predicted_action="escalate_to_human",
+                state="HANDED_TO_OPS",
+                provider="Policy Gate (Human Handover)",
+                guardrails=guardrails,
+                language=lang_h,
+            )
+
+        # Protect already-confirmed RESOLVED shipments from casual follow-ups or mistaken opt-out
+        if shipment["state"] == "RESOLVED" and not _STOP_SAFETY_RE.search(masked_text):
+            lang_r = detect_script_hint(masked_text, shipment["language"])
+            locked_reply = {
+                "hi": "आपकी डिलीवरी पहले ही कन्फर्म और लॉक हो चुकी है। यदि आप इसे बदलना या रद्द करना चाहते हैं, तो कृपया सपोर्ट टिकट रेज़ करें—हमारी ऑप्स टीम आपके ऑर्डर रेफरेंस के साथ मदद करेगी।",
+                "ta": "உங்கள் டெலிவரி ஏற்கனவே உறுதி செய்யப்பட்டு பூட்டப்பட்டுள்ளது. மாற்ற அல்லது ரத்து செய்ய ஆதரவு டிக்கெட் உயர்த்தவும்.",
+                "en": "Your delivery is already confirmed and locked with the courier. If you need any change or cancellation, please raise a support ticket and our Ops team will pick it up with your order reference.",
+                "hinglish": "Aapki delivery already confirmed aur locked hai. Agar change ya cancel karwana ho toh please support ticket raise karein — hamari Ops team aapke order reference ke saath help karegi.",
+            }.get(lang_r, "Your delivery is already confirmed and locked with the courier.")
+            await self.db.add_message(
+                conversation_id=conversation_id,
+                sender="ai",
+                text_masked=locked_reply,
+                channel=channel,
+                intent_hint="info_query",
+                provider="Policy Gate (Booking Locked)",
+                guardrails=guardrails,
+                created_at=now,
+            )
+            async with self.db.session_factory() as session:
+                s = await session.get(Shipment, awb)
+                if s:
+                    s.last_message_preview = locked_reply[:120]
+                    s.updated_at = now
+                    await session.commit()
+            return AgentResult(
+                replies=[locked_reply],
+                predicted_action="info_query",
+                state="RESOLVED",
+                provider="Policy Gate (Booking Locked)",
+                guardrails=guardrails,
+                language=lang_r,
             )
 
         policy = await self._get_brand_policy(shipment["brand"])
@@ -872,9 +964,7 @@ class NdrAgentOrchestrator:
                 day_offset_int = int(day_offset) if day_offset is not None else 1
             except (TypeError, ValueError):
                 day_offset_int = 1
-            slot = (parsed.get("slot") or "afternoon").lower()
-            if slot not in ("morning", "afternoon", "evening"):
-                slot = "afternoon"
+            slot = _clean_slot(parsed.get("slot")) or "afternoon"
 
             target_d, shifted = clamp_reattempt_date(day_offset=day_offset_int, base_date=today)
             if shifted:
@@ -897,6 +987,15 @@ class NdrAgentOrchestrator:
                 fact_instruction=f"Ask the customer to explicitly confirm: {summary}.",
             )
             total_cost += extra_cost
+
+        # Guard against LLM hallucinating "already confirmed/locked" when shipment is NOT RESOLVED
+        if shipment["state"] != "RESOLVED" and new_state != "RESOLVED" and final_reply and re.search(r"confirmed delivery.*locked|delivery is locked on schedule|already confirmed and locked", final_reply, re.I):
+            final_reply = (
+                f"Your {shipment['brand']} order is not confirmed yet. Please share your preferred non-Sunday date and slot (morning/afternoon/evening), or your updated address with 6-digit pincode."
+                if lang == "en"
+                else f"Aapka {shipment['brand']} order abhi confirm nahi hua hai. Kripya apna preferred non-Sunday date & slot (morning/afternoon/evening), ya updated address aur 6-digit pincode batayein."
+            )
+            predicted = "unclear"
 
         # Final hard false-promise safety check before reply ever leaves
         if final_reply and contains_false_promise(final_reply):

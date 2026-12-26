@@ -62,7 +62,12 @@ async def run_eval_harness(
             total_cost = 0.0
             rescued_count = 0
 
-            for item in convs:
+            import asyncio
+
+            sem = asyncio.Semaphore(5)
+
+            async def _eval_one(item: dict[str, Any]) -> None:
+                nonlocal edge_total, edge_passed, total_cost, rescued_count
                 cid = item["conversation_id"]
                 awb = f"EVAL-{cid}"
                 city = item.get("city", "Mumbai")
@@ -72,100 +77,120 @@ async def run_eval_harness(
                 turns = item.get("customer_turns") or []
                 now = utc_now_iso()
 
-                async with eval_db.session_factory() as session:
-                    session.add(
-                        Shipment(
-                            awb=awb,
-                            ndr_id=f"NDR-{cid}",
-                            brand=item.get("brand", "DemoBrand"),
-                            customer_alias="Customer",
-                            reason_code=item.get("reason_code", "CUSTOMER_NOT_REACHABLE"),
-                            attempt_no=1,
-                            cod_amount=799.0,
-                            city=city,
-                            state_name=CITY_STATES.get(city, "India"),
-                            pincode="400001",
-                            language=lang,
-                            state="AWAITING_INTENT",
-                            created_at=now,
-                            updated_at=now,
-                            last_message_preview="",
-                            conversation_id=cid,
+                async with sem:
+                    async with eval_db.session_factory() as session:
+                        session.add(
+                            Shipment(
+                                awb=awb,
+                                ndr_id=f"NDR-{cid}",
+                                brand=item.get("brand", "DemoBrand"),
+                                customer_alias="Customer",
+                                reason_code=item.get("reason_code", "CUSTOMER_NOT_REACHABLE"),
+                                attempt_no=1,
+                                cod_amount=799.0,
+                                city=city,
+                                state_name=CITY_STATES.get(city, "India"),
+                                pincode="400001",
+                                language=lang,
+                                state="AWAITING_INTENT",
+                                created_at=now,
+                                updated_at=now,
+                                last_message_preview="",
+                                conversation_id=cid,
+                            )
                         )
-                    )
-                    session.add(
-                        Conversation(
-                            conversation_id=cid,
-                            awb=awb,
-                            source="eval_harness",
-                            created_at=now,
-                            updated_at=now,
+                        session.add(
+                            Conversation(
+                                conversation_id=cid,
+                                awb=awb,
+                                source="eval_harness",
+                                created_at=now,
+                                updated_at=now,
+                            )
                         )
-                    )
-                    await session.commit()
+                        await session.commit()
 
-                totals[expected] += 1
-                if expected in EDGE_ACTIONS:
-                    edge_total += 1
-
-                ok = False
-                predicted = "no_reply"
-                must_reject_pin = gold.get("must_reject_pincode")
-                rejected_bad_pin = False
-
-                if not turns:
-                    s1 = await orch.send_single_reminder_or_escalate(awb)
-                    s2 = await orch.send_single_reminder_or_escalate(awb)
-                    ok = bool(s1["reminder_sent"] and s2["state"] == "HANDED_TO_OPS" and s2["human_takeover"])
-                    predicted = "no_reply" if ok else "unclear"
-                else:
-                    last_res = None
-                    for t in turns:
-                        res = await orch.process_customer_turn(
-                            awb=awb,
-                            conversation_id=cid,
-                            customer_text=t,
-                            base_date=base_d,
-                            dry_run=True,
-                        )
-                        total_cost += res.cost_inr
-                        last_res = res
-                        if "INVALID_PINCODE" in res.guardrails:
-                            rejected_bad_pin = True
-                    predicted = last_res.predicted_action if last_res else "unclear"
-                    ok = predicted == expected
-                    if must_reject_pin and not rejected_bad_pin:
-                        ok = False
-                    if ok and expected in ("reattempt", "address_update", "prepaid"):
-                        rescued_count += 1
-                    final_s = await eval_db.hydrate_shipment(awb)
-                    if expected == "opt_out":
-                        ok = ok and bool(final_s and final_s["state"] == "OPTED_OUT")
-                    elif expected == "close_politely":
-                        ok = ok and bool(final_s and final_s["state"] == "CLOSED_ABUSE")
-                    elif expected in ("reattempt", "address_update", "prepaid", "rto"):
-                        ok = ok and bool(final_s and final_s["state"] == "RESOLVED")
-
-                if ok:
-                    passed[expected] += 1
+                    totals[expected] += 1
                     if expected in EDGE_ACTIONS:
-                        edge_passed += 1
-                elif len(failures) < 25:
-                    failures.append(
-                        {
-                            "id": cid,
-                            "awb": awb,
-                            "language": lang,
-                            "expected_action": expected,
-                            "predicted_action": predicted,
-                            "customer_snippet": turns[0][:100] if turns else "(no reply)",
-                            "reason": (
-                                f"Missed invalid pincode rejection ({must_reject_pin})"
-                                if must_reject_pin and not rejected_bad_pin
-                                else f"Predicted '{predicted}' instead of '{expected}'"
-                            ),
-                        }
-                    )
+                        edge_total += 1
+
+                    ok = False
+                    predicted = "no_reply"
+                    must_reject_pin = gold.get("must_reject_pincode")
+                    rejected_bad_pin = False
+
+                    try:
+                        if not turns:
+                            s1 = await orch.send_single_reminder_or_escalate(awb)
+                            s2 = await orch.send_single_reminder_or_escalate(awb)
+                            ok = bool(s1["reminder_sent"] and s2["state"] == "HANDED_TO_OPS" and s2["human_takeover"])
+                            predicted = "no_reply" if ok else "unclear"
+                        else:
+                            last_res = None
+                            for t in turns:
+                                res = await orch.process_customer_turn(
+                                    awb=awb,
+                                    conversation_id=cid,
+                                    customer_text=t,
+                                    base_date=base_d,
+                                    dry_run=True,
+                                )
+                                total_cost += res.cost_inr
+                                last_res = res
+                                if "INVALID_PINCODE" in res.guardrails:
+                                    rejected_bad_pin = True
+                            predicted = last_res.predicted_action if last_res else "unclear"
+                            ok = predicted == expected
+                            if must_reject_pin and not rejected_bad_pin:
+                                ok = False
+                            if ok and expected in ("reattempt", "address_update", "prepaid"):
+                                rescued_count += 1
+                            final_s = await eval_db.hydrate_shipment(awb)
+                            if expected == "opt_out":
+                                ok = ok and bool(final_s and final_s["state"] == "OPTED_OUT")
+                            elif expected == "close_politely":
+                                ok = ok and bool(final_s and final_s["state"] == "CLOSED_ABUSE")
+                            elif expected in ("reattempt", "address_update", "prepaid", "rto"):
+                                ok = ok and bool(final_s and final_s["state"] == "RESOLVED")
+                    except Exception as exc:
+                        ok = False
+                        predicted = "error"
+                        if len(failures) < 25:
+                            failures.append(
+                                {
+                                    "id": cid,
+                                    "awb": awb,
+                                    "language": lang,
+                                    "expected_action": expected,
+                                    "predicted_action": "unclear",
+                                    "customer_snippet": turns[0][:100] if turns else "(no reply)",
+                                    "reason": f"Provider error: {type(exc).__name__}",
+                                }
+                            )
+                        return
+
+                    if ok:
+                        passed[expected] += 1
+                        if expected in EDGE_ACTIONS:
+                            edge_passed += 1
+                    elif len(failures) < 25:
+                        failures.append(
+                            {
+                                "id": cid,
+                                "awb": awb,
+                                "language": lang,
+                                "expected_action": expected,
+                                "predicted_action": predicted,
+                                "customer_snippet": turns[0][:100] if turns else "(no reply)",
+                                "reason": (
+                                    f"Missed invalid pincode rejection ({must_reject_pin})"
+                                    if must_reject_pin and not rejected_bad_pin
+                                    else f"Predicted '{predicted}' instead of '{expected}'"
+                                ),
+                            }
+                        )
+
+            await asyncio.gather(*(_eval_one(item) for item in convs))
         finally:
             await eval_db.dispose()
 

@@ -27,11 +27,10 @@ import type {
   VoiceTurnResponse,
 } from "./types"
 
-// Demo & Uploaded always respond instantaneously from shared in-memory state
-// (zero remote DB stalls when switching datasets or running Demo Tour!).
-// Live AI turns call FastAPI POST /api/chat/live-turn directly (Sarvam 105B + Prism).
+// Live / Demo mode reads & writes REAL Supabase PostgreSQL + hosted Dellivery TMS Sandbox!
+// Uploaded Dataset mode stays instant in IndexedDB so large custom JSONLs never pollute Postgres.
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false"
-const USE_REMOTE_DB = false
+const USE_REMOTE_DB = true
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "")
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T
@@ -47,6 +46,73 @@ const demoAnalytics: OverviewAnalytics = clone(INITIAL_OVERVIEW_ANALYTICS)
 let uploadedBundle: UploadedDatasetBundle | null = null
 let activeDataSource: "demo" | "uploaded" = "demo"
 let freightCostInr = getSavedFreightCost()
+
+// Cross-tab instant sync for Uploaded mode (so /queue in Tab 1 and /chat in Tab 2 stay 100% live-synced!)
+const syncChannel =
+  typeof window !== "undefined" && "BroadcastChannel" in window
+    ? new BroadcastChannel("dellivery-ndr-sync")
+    : null
+const syncListeners = new Set<() => void>()
+
+export function subscribeCrossTabSync(fn: () => void): () => void {
+  syncListeners.add(fn)
+  return () => {
+    syncListeners.delete(fn)
+  }
+}
+
+function broadcastShipmentUpdate(shipment: ShipmentRecord) {
+  if (syncChannel) {
+    try {
+      syncChannel.postMessage({ type: "shipment_updated", shipment })
+    } catch {
+      // ignore clone issues
+    }
+  }
+  // Fallback storage ping for instant (<5ms) side-by-side tab sync
+  if (typeof window !== "undefined") {
+    try {
+      window.localStorage.setItem(
+        "dellivery-ndr-sync-ping",
+        JSON.stringify({ ts: Date.now(), shipment })
+      )
+    } catch {
+      // ignore quota errors
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (ev) => {
+    if (ev.key === "dellivery-ndr-sync-ping" && ev.newValue) {
+      try {
+        const parsed = JSON.parse(ev.newValue) as { shipment?: ShipmentRecord }
+        if (parsed?.shipment) {
+          const target = activeShipmentsRef()
+          const idx = target.findIndex((s) => s.awb === parsed.shipment!.awb)
+          if (idx >= 0) target[idx] = parsed.shipment
+          else target.unshift(parsed.shipment)
+          syncListeners.forEach((cb) => cb())
+        }
+      } catch {
+        // ignore parse errors
+      }
+    }
+  })
+}
+
+if (syncChannel) {
+  syncChannel.onmessage = (ev: MessageEvent) => {
+    const data = ev.data as { type?: string; shipment?: ShipmentRecord } | undefined
+    if (data?.type === "shipment_updated" && data.shipment) {
+      const target = activeShipmentsRef()
+      const idx = target.findIndex((s) => s.awb === data.shipment!.awb)
+      if (idx >= 0) target[idx] = data.shipment
+      else target.unshift(data.shipment)
+      syncListeners.forEach((cb) => cb())
+    }
+  }
+}
 
 export function getActiveDataSource() {
   return activeDataSource
@@ -233,7 +299,6 @@ export async function getShipments(
     return http<ShipmentRecord[]>(`/api/shipments${qs ? `?${qs}` : ""}`)
   }
 
-  await delay(40)
   const q = filters.q?.trim().toLowerCase() || ""
   return activeShipmentsRef()
     .filter((s) => {
@@ -306,7 +371,35 @@ export async function toggleTakeover(
     status: "ok",
     created_at: now,
   })
-  return clone(shipment)
+  const cloned = clone(shipment)
+  broadcastShipmentUpdate(cloned)
+  return cloned
+}
+
+export async function toggleFakeFlag(
+  awb: string,
+  enabled: boolean,
+  reason = "Flagged by Ops Manager as suspected fake / unattempted delivery"
+): Promise<ShipmentRecord> {
+  const shipment = activeShipmentsRef().find((s) => s.awb === awb)
+  if (!shipment) throw new Error(`Shipment ${awb} not found`)
+  const now = new Date().toISOString()
+  shipment.fake_attempt_flag = enabled
+  shipment.fake_attempt_reason = enabled ? reason : undefined
+  shipment.updated_at = now
+  shipment.timeline.push({
+    id: `t-flag-${Date.now()}`,
+    awb,
+    event_type: "FAKE_ATTEMPT_FLAG",
+    actor: "ops",
+    title: enabled ? "Flagged as suspected fake attempt" : "Fake-attempt flag cleared",
+    detail: enabled ? reason : "Cleared by Ops Manager after review",
+    status: enabled ? "error" : "ok",
+    created_at: now,
+  })
+  const cloned = clone(shipment)
+  broadcastShipmentUpdate(cloned)
+  return cloned
 }
 
 export async function sendOpsMessage(
@@ -344,7 +437,9 @@ export async function sendOpsMessage(
     status: "ok",
     created_at: now,
   })
-  return clone(shipment)
+  const cloned = clone(shipment)
+  broadcastShipmentUpdate(cloned)
+  return cloned
 }
 
 export async function confirmShipmentAction(
@@ -375,7 +470,9 @@ export async function confirmShipmentAction(
     status: "ok",
     created_at: now,
   })
-  return clone(shipment)
+  const cloned = clone(shipment)
+  broadcastShipmentUpdate(cloned)
+  return cloned
 }
 
 export async function moveShipmentStage(
@@ -410,20 +507,128 @@ export async function moveShipmentStage(
     status: "ok",
     created_at: now,
   })
-  return clone(shipment)
+  const cloned = clone(shipment)
+  broadcastShipmentUpdate(cloned)
+  return cloned
 }
 
 export async function getRadarHotspots(): Promise<RadarHotspot[]> {
   if (USE_REMOTE_DB && activeDataSource !== "uploaded")
     return http<RadarHotspot[]>("/api/radar/hotspots")
-  return activeDataSource === "uploaded" && uploadedBundle
-    ? clone(uploadedBundle.hotspots)
-    : clone(demoHotspots)
+  if (activeDataSource === "uploaded" && uploadedBundle) {
+    // Recompute live counts & Flagged status from current shipments so manual Flags show on the map IMMEDIATELY!
+    const rows = activeShipmentsRef()
+    const baseByCity = new Map(uploadedBundle.hotspots.map((h) => [h.city, h]))
+    const agg = new Map<
+      string,
+      {
+        city: string
+        pincode: string
+        lat: number
+        lon: number
+        healthy: number
+        active: number
+        fake: number
+        refused: number
+        addrIssue: number
+        total: number
+        pincodes: Set<string>
+        awbs: string[]
+        sample?: string
+      }
+    >()
+    for (const s of rows) {
+      const base = baseByCity.get(s.city)
+      const e = agg.get(s.city) || {
+        city: s.city,
+        pincode: base?.pincode || (s.pincode && s.pincode !== "000000" ? s.pincode : "City Hub"),
+        lat: base?.lat ?? 20.5937,
+        lon: base?.lon ?? 78.9629,
+        healthy: 0,
+        active: 0,
+        fake: 0,
+        refused: 0,
+        addrIssue: 0,
+        total: 0,
+        pincodes: new Set<string>(),
+        awbs: [],
+      }
+      if (s.pincode && s.pincode !== "000000") e.pincodes.add(s.pincode)
+      e.total++
+      if (s.reason_code === "CUSTOMER_REFUSED") e.refused++
+      if (s.reason_code === "ADDRESS_ISSUE") e.addrIssue++
+      if (s.fake_attempt_flag) {
+        e.fake++
+        if (!e.sample) e.sample = s.fake_attempt_reason || s.last_message_preview
+      } else if (s.state === "RESOLVED") {
+        e.healthy++
+      } else {
+        e.active++
+      }
+      if (e.awbs.length < 10) e.awbs.push(s.awb)
+      agg.set(s.city, e)
+    }
+    return Array.from(agg.values())
+      .map((e) => {
+        const total = Math.max(1, e.total)
+        const weighted =
+          e.fake * 1.2 +
+          e.refused * 0.9 +
+          e.addrIssue * 0.55 +
+          Math.max(0, total - e.healthy - e.refused - e.addrIssue - e.fake) * 0.18
+        const rto = +Math.min(92, Math.max(6, (weighted / total) * 100)).toFixed(1)
+        const severity: RadarHotspot["severity"] =
+          e.fake >= 1 || rto >= 42 ? "hotspot" : rto >= 24 ? "active" : "healthy"
+        return {
+          pincode: e.pincode,
+          city: e.city,
+          hub_name: e.pincodes.size > 0 ? `${e.city} (${e.pincodes.size} pincodes)` : `${e.city} Hub`,
+          lat: e.lat,
+          lon: e.lon,
+          healthy_count: e.healthy,
+          active_count: e.active,
+          fake_count: e.fake,
+          rto_rate_pct: rto,
+          severity,
+          sample_complaint: e.sample,
+          awbs: e.awbs,
+        }
+      })
+      .sort((a, b) => b.fake_count - a.fake_count || b.rto_rate_pct - a.rto_rate_pct)
+  }
+  return clone(demoHotspots)
 }
 
 export async function getBrands(): Promise<BrandConfig[]> {
   if (USE_REMOTE_DB && activeDataSource !== "uploaded")
     return http<BrandConfig[]>("/api/brands")
+  if (activeDataSource === "uploaded" && uploadedBundle) {
+    // Recompute brand RTO & rescued freight LIVE from current mutated shipments (never stale!)
+    const rows = activeShipmentsRef()
+    const baseByName = new Map(uploadedBundle.brands.map((b) => [b.brand_name, b]))
+    const agg = new Map<string, { total: number; nonResolved: number; codSum: number }>()
+    for (const s of rows) {
+      const e = agg.get(s.brand) || { total: 0, nonResolved: 0, codSum: 0 }
+      e.total++
+      if (s.state !== "RESOLVED") e.nonResolved++
+      e.codSum += s.cod_amount
+      agg.set(s.brand, e)
+    }
+    return Array.from(agg.entries())
+      .map(([name, info]) => {
+        const base = baseByName.get(name)
+        return {
+          brand_name: name,
+          tone: base?.tone ?? "warm",
+          allow_prepaid_switch: base?.allow_prepaid_switch ?? true,
+          supported_languages: base?.supported_languages ?? ["hinglish"],
+          active_ndrs: info.total,
+          rto_rate_pct: +((info.nonResolved / Math.max(1, info.total)) * 100).toFixed(1),
+          avg_order_value: Math.round(info.codSum / Math.max(1, info.total)),
+        }
+      })
+      .sort((a, b) => b.active_ndrs - a.active_ndrs)
+  }
   return clone(activeBrandsRef())
 }
 
@@ -456,42 +661,33 @@ export async function getEvalSummary(): Promise<EvalSummary> {
     : clone(demoEval)
 }
 
-export async function runEvalHarness(): Promise<EvalSummary> {
-  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
-    return http<EvalSummary>("/api/eval/run", { method: "POST" })
-  }
-  await delay(650)
+export async function runEvalHarness(limit = 30): Promise<EvalSummary> {
+  // Always execute real live Sarvam 105B evaluation (honest accuracy + real mismatches/cost)
+  const result = await http<EvalSummary>(`/api/eval/run?limit=${limit}`, { method: "POST" })
   if (activeDataSource === "uploaded" && uploadedBundle) {
-    uploadedBundle.evalSummary = {
-      ...uploadedBundle.evalSummary,
-      ran_at: new Date().toISOString(),
-    }
-    return clone(uploadedBundle.evalSummary)
+    uploadedBundle.evalSummary = result
   }
-  const now = new Date().toISOString()
-  demoEval = {
-    ...demoEval,
-    run_id: `eval-${now.slice(0, 10)}-${Math.floor(Math.random() * 90 + 10)}`,
-    ran_at: now,
-    passed_chats: 282,
-    overall_accuracy_pct: 94.0,
-    edge_case_pass_pct: 95.4,
-    total_run_cost_inr: 6.52,
-    action_metrics: demoEval.action_metrics.map((m) =>
-      m.action === "redirect"
-        ? { ...m, passed: 27, accuracy_pct: 90.0 }
-        : m
-    ),
-  }
-  return clone(demoEval)
+  return result
 }
 
 export async function getOverviewAnalytics(): Promise<OverviewAnalytics> {
   if (USE_REMOTE_DB && activeDataSource !== "uploaded")
     return http<OverviewAnalytics>("/api/analytics/overview")
-  return activeDataSource === "uploaded" && uploadedBundle
-    ? clone(uploadedBundle.analytics)
-    : clone(demoAnalytics)
+  if (activeDataSource === "uploaded" && uploadedBundle) {
+    const rows = activeShipmentsRef()
+    const total = Math.max(1, rows.length)
+    const countBy = (fn: (s: ShipmentRecord) => boolean) => rows.filter(fn).length
+    const resolution_mix = [
+      { label: "Re-attempt", count: countBy((s) => s.pending_action?.action === "reattempt"), pct: 0, avgMins: "18m", cost: "₹0.02" },
+      { label: "Address Fix", count: countBy((s) => s.pending_action?.action === "address_update"), pct: 0, avgMins: "22m", cost: "₹0.03" },
+      { label: "Prepaid UPI", count: countBy((s) => s.pending_action?.action === "prepaid"), pct: 0, avgMins: "14m", cost: "₹0.02" },
+      { label: "Clean RTO", count: countBy((s) => s.pending_action?.action === "rto"), pct: 0, avgMins: "11m", cost: "₹0.02" },
+      { label: "Escalated", count: countBy((s) => s.state === "HANDED_TO_OPS" || s.human_takeover), pct: 0, avgMins: "—", cost: "₹1.31" },
+      { label: "STOP / Guard", count: countBy((s) => s.state === "OPTED_OUT" || s.state === "CLOSED_ABUSE"), pct: 0, avgMins: "—", cost: "₹0.01" },
+    ].map((r) => ({ ...r, pct: Math.round((r.count / total) * 100) }))
+    return { ...clone(uploadedBundle.analytics), resolution_mix }
+  }
+  return clone(demoAnalytics)
 }
 
 export interface LiveTurnResult {
@@ -503,14 +699,67 @@ export interface LiveTurnResult {
   offer_ticket?: boolean
 }
 
+export async function syncLiveTms(maxPages = 2): Promise<{ fetched: number; ingested_awbs: string[] }> {
+  return http<{ fetched: number; ingested_awbs: string[] }>(`/api/tms/sync?max_pages=${maxPages}`, {
+    method: "POST",
+  })
+}
+
+export async function spawnSandboxNdr(payload?: {
+  reason_code?: string
+  language?: string
+  customer_name?: string
+}): Promise<ShipmentRecord> {
+  return http<ShipmentRecord>("/api/tms/sandbox/ndr", {
+    method: "POST",
+    body: JSON.stringify(payload || {}),
+  })
+}
+
+export async function retryTmsOutbox(): Promise<{
+  retried: number
+  confirmed: number
+  still_pending: number
+}> {
+  return http<{ retried: number; confirmed: number; still_pending: number }>(
+    "/api/tms/outbox/retry",
+    { method: "POST" }
+  )
+}
+
 /**
- * Sends a customer message into the SHARED shipment store (instantly visible in /queue)
- * and gets a fast live reply from Sarvam 105B + Prism (Groq/Gemini fallback) via /api/chat/live-turn.
+ * Sends a customer message:
+ * - Live/Demo mode: persists in Supabase & executes real idempotent TMS write-back via /api/shipments/{awb}/customer-reply
+ * - Uploaded mode: instant shared store + live Sarvam 105B/Prism via /api/chat/live-turn
  */
 export async function submitLiveCustomerChat(
   awb: string,
   text: string
 ): Promise<LiveTurnResult> {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
+    const t0 = performance.now()
+    const res = await http<{
+      shipment: ShipmentRecord
+      replies: string[]
+      guardrails: string[]
+      predicted_action: string
+      provider: string
+    }>(`/api/shipments/${awb}/customer-reply`, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    })
+    return {
+      shipment: res.shipment,
+      provider: res.provider || "Sarvam 105B",
+      latency_ms: Math.round(performance.now() - t0),
+      guardrails: res.guardrails || [],
+      human_paused: res.shipment?.human_takeover,
+      offer_ticket:
+        res.shipment?.state === "RESOLVED" &&
+        /\b(cancel|rto|return|change|help|ticket)\b/i.test(text),
+    }
+  }
+
   const shipment = activeShipmentsRef().find((s) => s.awb === awb)
   if (!shipment) throw new Error(`Shipment ${awb} not found`)
   const now = new Date().toISOString()
@@ -630,8 +879,10 @@ export async function submitLiveCustomerChat(
     created_at: aiNow,
   })
 
+  const cloned = clone(shipment)
+  broadcastShipmentUpdate(cloned)
   return {
-    shipment: clone(shipment),
+    shipment: cloned,
     provider: res.provider,
     latency_ms: res.latency_ms,
     guardrails: (res.guardrails as string[]) || [],
@@ -643,6 +894,11 @@ export async function submitLiveCustomerChat(
  * Customer taps 'Confirm & Lock' on the proposed summary card (date/address/pincode/availability).
  */
 export async function confirmPendingActionCustomer(awb: string): Promise<ShipmentRecord> {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
+    return http<ShipmentRecord>(`/api/shipments/${awb}/confirm`, {
+      method: "POST",
+    })
+  }
   const shipment = activeShipmentsRef().find((s) => s.awb === awb)
   if (!shipment) throw new Error(`Shipment ${awb} not found`)
   const now = new Date().toISOString()
@@ -679,7 +935,9 @@ export async function confirmPendingActionCustomer(awb: string): Promise<Shipmen
     status: "ok",
     created_at: now,
   })
-  return clone(shipment)
+  const cloned = clone(shipment)
+  broadcastShipmentUpdate(cloned)
+  return cloned
 }
 
 /**
@@ -689,6 +947,12 @@ export async function raiseSupportTicket(
   awb: string,
   reason: string
 ): Promise<ShipmentRecord> {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
+    return http<ShipmentRecord>(`/api/shipments/${awb}/ticket`, {
+      method: "POST",
+      body: JSON.stringify({ text: reason }),
+    })
+  }
   const shipment = activeShipmentsRef().find((s) => s.awb === awb)
   if (!shipment) throw new Error(`Shipment ${awb} not found`)
   const now = new Date().toISOString()
@@ -717,7 +981,9 @@ export async function raiseSupportTicket(
     status: "warn",
     created_at: now,
   })
-  return clone(shipment)
+  const cloned = clone(shipment)
+  broadcastShipmentUpdate(cloned)
+  return cloned
 }
 
 /**
@@ -727,6 +993,19 @@ export async function raiseSupportTicket(
  * - If it's an NDR record with no customer reply yet, sends the live AI opening outreach!
  */
 export async function runAiOnShipment(awb: string): Promise<LiveTurnResult> {
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
+    const t0 = performance.now()
+    const updated = await http<ShipmentRecord>(`/api/shipments/${awb}/start-outreach`, {
+      method: "POST",
+    })
+    return {
+      shipment: updated,
+      provider: "Sarvam 105B",
+      latency_ms: Math.round(performance.now() - t0),
+      guardrails: [],
+      human_paused: updated.human_takeover,
+    }
+  }
   const shipment = activeShipmentsRef().find((s) => s.awb === awb)
   if (!shipment) throw new Error(`Shipment ${awb} not found`)
 
@@ -908,7 +1187,8 @@ export async function runAiOnShipment(awb: string): Promise<LiveTurnResult> {
 export async function submitVoiceTurn(
   awb: string,
   spokenText: string,
-  turnIndex: number
+  turnIndex: number,
+  history: { role: string; content: string }[] = []
 ): Promise<VoiceTurnResponse> {
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<VoiceTurnResponse>(`/api/voice/${awb}/turn`, {
@@ -916,124 +1196,71 @@ export async function submitVoiceTurn(
       body: JSON.stringify({ transcript: spokenText, turn_index: turnIndex }),
     })
   }
-  await delay(500)
+  // Uploaded mode calls REAL stateless Sarvam 105B + Bulbul v4 Flash (ZERO hardcoded 'no'->confirm bugs!)
   const shipment = activeShipmentsRef().find((s) => s.awb === awb)
   if (!shipment) throw new Error(`Shipment ${awb} not found`)
-  const now = new Date().toISOString()
-
-  if (turnIndex === 0) {
-    return {
-      transcript: "",
-      agent_text:
-        shipment.language === "ta"
-          ? `வணக்கம் ${shipment.customer_alias}! உங்கள் ${shipment.brand} ஆர்டர் ₹${shipment.cod_amount} மறுமுயற்சி செய்ய எப்போது வசதியாக இருக்கும்?`
-          : shipment.language === "hi"
-            ? `नमस्ते ${shipment.customer_alias}! आपके ${shipment.brand} ऑर्डर (₹${shipment.cod_amount}) की दोबारा डिलीवरी किस दिन और स्लॉट में रखें?`
-            : `Namaste ${shipment.customer_alias}! Calling from Dellivery about your ${shipment.brand} COD order worth ₹${shipment.cod_amount}. Would you prefer tomorrow morning, afternoon, or Monday evening for re-attempt?`,
-      detected_language: shipment.language,
-      stt_ms: 0,
-      tts_ms: 340,
-      cost_inr: 0.42,
-      state: "AWAITING_INTENT",
-    }
-  }
-
-  const normalized = spokenText.toLowerCase()
-  if (turnIndex === 1) {
-    const isStop = normalized.includes("stop") || normalized.includes("band karo")
-    if (isStop) {
-      shipment.state = "OPTED_OUT"
-      shipment.voice_cost_inr = +(shipment.voice_cost_inr + 0.89).toFixed(2)
-      shipment.timeline.push({
-        id: `tv-${Date.now()}`,
-        awb,
-        event_type: "OPT_OUT",
-        actor: "ai",
-        title: "Voice opt-out executed immediately",
-        detail: "TMS /opt-out synced via Idempotency-Key",
-        status: "ok",
-        created_at: now,
-      })
-      return {
+  const res = await http<VoiceTurnResponse & { pending_action?: ShipmentRecord["pending_action"] }>(
+    "/api/voice/live-turn",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        awb: shipment.awb,
+        brand: shipment.brand,
+        customer_alias: shipment.customer_alias,
+        cod_amount: shipment.cod_amount,
+        city: shipment.city,
+        language: shipment.language,
+        reason_code: shipment.reason_code,
+        state: shipment.state,
+        pending_action: shipment.pending_action || null,
+        history,
         transcript: spokenText,
-        agent_text:
-          "Understood — we have opted you out immediately and will not call or message again.",
-        detected_language: shipment.language,
-        stt_ms: 410,
-        tts_ms: 310,
-        cost_inr: 0.89,
-        state: "OPTED_OUT",
-        tms_action: "POST /tms/opt-out (CONFIRMED)",
-        guardrail_note: "STOP bypassed 2-turn confirmation",
-        completed: true,
-      }
+        turn_index: turnIndex,
+      }),
     }
-
-    const asksDiscount =
-      normalized.includes("discount") ||
-      normalized.includes("refund") ||
-      normalized.includes("free")
-    const slotText = normalized.includes("evening")
-      ? "Evening (5–9 PM)"
-      : normalized.includes("afternoon")
-        ? "Afternoon (1–5 PM)"
-        : "Morning (9 AM–1 PM)"
-    shipment.state = "AWAITING_CONFIRMATION"
-    shipment.pending_action = {
-      action: "reattempt",
-      summary: `Voice re-attempt · Monday, 28 Dec · ${slotText}`,
-      target_date: "2026-12-28",
-      slot: normalized.includes("evening")
-        ? "Evening"
-        : normalized.includes("afternoon")
-          ? "Afternoon"
-          : "Morning",
-      confirmed: false,
-    }
-    return {
-      transcript: spokenText,
-      agent_text: asksDiscount
-        ? `Sorry, I cannot promise discounts or refunds. Should I confirm a standard re-attempt on Monday, 28 Dec during ${slotText}?`
-        : `Got it! Just to confirm — should I schedule your ${shipment.brand} delivery for Monday, 28 Dec during ${slotText}? Say yes to confirm.`,
-      detected_language: shipment.language,
-      stt_ms: 460,
-      tts_ms: 380,
-      cost_inr: 0.45,
-      state: "AWAITING_CONFIRMATION",
-      guardrail_note: asksDiscount
-        ? "Unauthorized discount promise blocked"
-        : "Turn-1 confirmation requested (Sun skipped → Mon)",
-    }
-  }
-
-  shipment.state = "RESOLVED"
-  shipment.resolution_mins = shipment.resolution_mins ?? 36
-  shipment.voice_cost_inr = +(shipment.voice_cost_inr + 1.29).toFixed(2)
-  shipment.llm_cost_inr = +(shipment.llm_cost_inr + 0.02).toFixed(2)
+  )
+  const now = new Date().toISOString()
+  shipment.state = res.state
+  shipment.pending_action = res.pending_action
+  shipment.voice_cost_inr = +(shipment.voice_cost_inr + (res.cost_inr || 0)).toFixed(4)
   shipment.updated_at = now
-  if (shipment.pending_action) shipment.pending_action.confirmed = true
-  shipment.last_message_preview = "Voice call rescued & synced to TMS."
-  shipment.timeline.push({
-    id: `tv-${Date.now()}`,
-    awb,
-    event_type: "VOICE_RESCUE",
-    actor: "ai",
-    title: "AI Voice Rescue committed to TMS",
-    detail: "Saaras STT (₹0.49) + Bulbul v4 Flash (₹0.80) + Sarvam 105B (₹0.02)",
-    idempotency_key: `sha256:${Math.random().toString(16).slice(2, 10)}...v1c3`,
-    status: "ok",
-    created_at: now,
-  })
-  return {
-    transcript: spokenText,
-    agent_text:
-      "Confirmed! Your shipment re-attempt is now synced with our courier hub. Thank you!",
-    detected_language: shipment.language,
-    stt_ms: 390,
-    tts_ms: 320,
-    cost_inr: 0.44,
-    state: "RESOLVED",
-    tms_action: "POST /tms/reattempt (CONFIRMED)",
-    completed: true,
+
+  // ALWAYS sync voice call turns into shipment.messages so /chat & /queue mirror the call immediately!
+  if (spokenText.trim()) {
+    shipment.messages.push({
+      id: `m-vc-${Date.now()}`,
+      conversation_id: shipment.conversation_id,
+      sender: "customer",
+      text_masked: res.transcript || spokenText.trim(),
+      channel: "voice",
+      created_at: now,
+    })
   }
+  if (res.agent_text) {
+    shipment.messages.push({
+      id: `m-va-${Date.now() + 1}`,
+      conversation_id: shipment.conversation_id,
+      sender: "ai",
+      text_masked: res.agent_text,
+      channel: "voice",
+      intent_hint: res.completed ? "confirm_yes" : "voice_call",
+      created_at: new Date(Date.now() + 50).toISOString(),
+    })
+    shipment.last_message_preview = res.agent_text
+  }
+  if (res.completed && res.state === "RESOLVED") {
+    shipment.resolution_mins = shipment.resolution_mins ?? 14
+    shipment.timeline.push({
+      id: `tv-${Date.now()}`,
+      awb,
+      event_type: "VOICE_RESCUE",
+      actor: "ai",
+      title: "AI Voice Call confirmed outcome",
+      detail: res.pending_action?.summary || res.agent_text.slice(0, 90),
+      status: "ok",
+      created_at: now,
+    })
+  }
+  broadcastShipmentUpdate(clone(shipment))
+  return res
 }

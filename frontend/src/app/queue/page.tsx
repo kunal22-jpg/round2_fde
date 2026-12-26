@@ -48,6 +48,10 @@ import {
   moveShipmentStage,
   runAiOnShipment,
   sendOpsMessage,
+  spawnSandboxNdr,
+  subscribeCrossTabSync,
+  syncLiveTms,
+  toggleFakeFlag,
   toggleTakeover,
 } from "@/lib/api"
 import {
@@ -144,6 +148,7 @@ export default function QueuePage() {
   const bumpVersion = useOpsStore((s) => s.bumpVersion)
   const openVoiceRescue = useOpsStore((s) => s.openVoiceRescue)
   const voiceTarget = useOpsStore((s) => s.voiceTarget)
+  const dataSource = useOpsStore((s) => s.dataSource)
   const datasetVersion = useOpsStore((s) => s.datasetVersion)
   const tourQueueView = useOpsStore((s) => s.tourQueueView)
 
@@ -167,6 +172,7 @@ export default function QueuePage() {
   )
   const [replyText, setReplyText] = React.useState("")
   const [actionBusy, setActionBusy] = React.useState(false)
+  const [tmsBusy, setTmsBusy] = React.useState(false)
   const endRef = React.useRef<HTMLDivElement | null>(null)
 
   const isDark = React.useMemo(() => {
@@ -181,24 +187,60 @@ export default function QueuePage() {
   const isBeamLive = mic.state === "live" || simListening
 
   const toggleVoiceListen = async () => {
-    if (mic.state === "live") {
+    if (mic.state === "live" || simListening) {
       mic.stop()
-      return
-    }
-    if (simListening) {
       setSimListening(false)
       return
     }
-    const stream = await mic.start()
-    if (!stream) {
-      setSimListening(true)
-      toast.add({
-        type: "info",
-        title: "Demo voice mode active",
-        description: "Microphone unavailable — showing simulated VoiceBeam glow.",
-      })
+    const W = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string
+        interimResults: boolean
+        onresult: ((e: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null
+        onerror: (() => void) | null
+        onend: (() => void) | null
+        start: () => void
+      }
+      webkitSpeechRecognition?: new () => {
+        lang: string
+        interimResults: boolean
+        onresult: ((e: { results: ArrayLike<{ 0: { transcript: string } }> }) => void) | null
+        onerror: (() => void) | null
+        onend: (() => void) | null
+        start: () => void
+      }
     }
+    const SR = W.SpeechRecognition || W.webkitSpeechRecognition
+    if (SR) {
+      setSimListening(true)
+      const rec = new SR()
+      rec.lang = "en-IN"
+      rec.interimResults = false
+      rec.onresult = (e) => {
+        const spoken = e.results[0]?.[0]?.transcript?.trim() || ""
+        if (spoken) {
+          setReplyText((prev) => (prev ? `${prev} ${spoken}` : spoken))
+        }
+      }
+      rec.onerror = () => setSimListening(false)
+      rec.onend = () => setSimListening(false)
+      rec.start()
+      return
+    }
+    toast.add({
+      type: "info",
+      title: "Dictation unavailable in this browser",
+      description: "Use Chrome/Edge to dictate Ops replies directly into the box.",
+    })
   }
+
+  // Instant cross-tab sync (e.g., /queue in Tab 1 <-> /chat in Tab 2!)
+  React.useEffect(() => {
+    return subscribeCrossTabSync(() => {
+      bumpVersion()
+      void refreshKpis()
+    })
+  }, [bumpVersion, refreshKpis])
 
   const loadList = React.useCallback(async () => {
     setLoading(true)
@@ -596,6 +638,73 @@ export default function QueuePage() {
           />
         </div>
         {filterPopover}
+        {dataSource !== "uploaded" && (
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              className="hidden h-9 rounded-full bg-card text-xs md:inline-flex"
+              disabled={tmsBusy}
+              onClick={async () => {
+                setTmsBusy(true)
+                try {
+                  const res = await syncLiveTms(2)
+                  await loadList()
+                  void refreshKpis()
+                  toast.add({
+                    type: "success",
+                    title: `Synced ${res.fetched} NDRs from TMS`,
+                    description: `${res.ingested_awbs.length} checked/ingested via paginated GET /v1/ndr.`,
+                  })
+                } catch (err) {
+                  toast.add({
+                    type: "error",
+                    title: "TMS sync failed",
+                    description: err instanceof Error ? err.message : "Check TMS_API_KEY.",
+                  })
+                } finally {
+                  setTmsBusy(false)
+                }
+              }}
+            >
+              {tmsBusy ? "Syncing…" : "Sync TMS"}
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              className="hidden h-9 rounded-full text-xs lg:inline-flex"
+              disabled={tmsBusy}
+              onClick={async () => {
+                setTmsBusy(true)
+                try {
+                  const created = await spawnSandboxNdr({
+                    reason_code: "CUSTOMER_NOT_REACHABLE",
+                    language: "hinglish",
+                  })
+                  await loadList()
+                  setSelectedAwb(created.awb)
+                  setDrawerOpen(true)
+                  void refreshKpis()
+                  toast.add({
+                    type: "success",
+                    title: `Live TMS NDR ${created.awb} created`,
+                    description: "Spawned via POST /v1/sandbox/ndr & synced to Supabase.",
+                  })
+                } catch (err) {
+                  toast.add({
+                    type: "error",
+                    title: "Could not spawn sandbox NDR",
+                    description: err instanceof Error ? err.message : "Check TMS_API_KEY.",
+                  })
+                } finally {
+                  setTmsBusy(false)
+                }
+              }}
+            >
+              {tmsBusy ? "Creating…" : "+ Test NDR"}
+            </Button>
+          </>
+        )}
         <Button
           variant="outline"
           size="icon-sm"
@@ -688,6 +797,71 @@ export default function QueuePage() {
               <span className="hidden sm:inline">Voice Call</span>
             </Button>
             <Button
+              variant={active.fake_attempt_flag ? "destructive" : "outline"}
+              size="sm"
+              className="h-8 gap-1.5 rounded-full text-xs"
+              disabled={actionBusy}
+              title="Flag suspected fake/unattempted delivery (updates Radar & Flags KPI)"
+              onClick={async () => {
+                if (actionBusy) return
+                setActionBusy(true)
+                try {
+                  const next = !active.fake_attempt_flag
+                  const updated = await toggleFakeFlag(active.awb, next)
+                  replaceShipment(updated)
+                  toast.add({
+                    type: next ? "warning" : "info",
+                    title: next ? `Flagged ${active.awb}` : `Unflagged ${active.awb}`,
+                    description: next
+                      ? "Marked as suspected fake attempt — shows in Flagged & Live Tracking Radar."
+                      : "Removed fake-attempt flag.",
+                  })
+                } finally {
+                  setActionBusy(false)
+                }
+              }}
+            >
+              <AlertTriangle className="size-3.5" />
+              <span className="hidden md:inline">
+                {active.fake_attempt_flag ? "Flagged" : "Flag"}
+              </span>
+            </Button>
+            {active.state !== "RESOLVED" && !isLocked && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 rounded-full border-emerald-500/40 bg-emerald-50 text-xs text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:text-emerald-200"
+                disabled={actionBusy}
+                title="Confirm outcome & move directly to Rescued (writes to TMS in Live mode)"
+                onClick={async () => {
+                  if (actionBusy) return
+                  setActionBusy(true)
+                  try {
+                    const updated = active.pending_action
+                      ? await confirmShipmentAction(active.awb)
+                      : await moveShipmentStage(active.awb, "RESOLVED")
+                    replaceShipment(updated)
+                    toast.add({
+                      type: "success",
+                      title: `${active.awb} marked Rescued`,
+                      description: "Moved to Rescued and synced.",
+                    })
+                  } catch (err) {
+                    toast.add({
+                      type: "error",
+                      title: "Could not confirm",
+                      description: err instanceof Error ? err.message : "Collect slot/address first.",
+                    })
+                  } finally {
+                    setActionBusy(false)
+                  }
+                }}
+              >
+                <CheckCircle2 className="size-3.5" />
+                <span className="hidden md:inline">Mark Rescued</span>
+              </Button>
+            )}
+            <Button
               variant={active.human_takeover ? "default" : "outline"}
               size="sm"
               className="h-8 gap-1.5 rounded-full text-xs"
@@ -735,6 +909,23 @@ export default function QueuePage() {
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-4 py-4">
+          {active.state === "HANDED_TO_OPS" && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2 font-medium text-amber-900 dark:text-amber-200">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>Escalated to Ops — AI paused. Accept call or reply below.</span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                className="h-7 gap-1 rounded-full bg-amber-600 text-[11px] text-white hover:bg-amber-700"
+                onClick={() => openVoiceRescue(active)}
+              >
+                <PhoneCall className="size-3" />
+                Accept Call
+              </Button>
+            </div>
+          )}
           {active.fake_attempt_flag && (
             <div className="flex items-start gap-2 rounded-2xl border border-rose-500/25 bg-rose-500/10 p-3 text-xs">
               <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[#be123c] dark:text-[#fda4af]" />
@@ -802,7 +993,7 @@ export default function QueuePage() {
                 </div>
 
                 <div
-                  className={`max-w-[84%] rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-2xs ${
+                  className={`max-w-[82%] min-w-0 break-words rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-2xs ${
                     isCustomer
                       ? "rounded-tl-sm border border-border bg-card text-foreground"
                       : isOps
@@ -902,7 +1093,7 @@ export default function QueuePage() {
                     }`}
                   >
                     <Mic className="size-3.5" />
-                    <span>{isBeamLive ? "Stop" : "Listen"}</span>
+                    <span>{isBeamLive ? "Listening…" : "Dictate"}</span>
                   </Button>
 
                   {active.human_takeover ? (
@@ -1083,9 +1274,9 @@ export default function QueuePage() {
             })}
           </div>
 
-          {/* Slide-Over Detail Panel (BoardUI project-board pattern) */}
+          {/* Slide-Over Detail Panel (BoardUI project-board pattern — wider & clip-free) */}
           {drawerOpen && active && (
-            <aside className="absolute inset-y-2 right-2 z-30 flex w-[calc(100%-1rem)] max-w-[460px] flex-col overflow-hidden rounded-[22px] border bg-background shadow-2xl">
+            <aside className="absolute inset-y-2 right-2 z-30 flex w-[calc(100%-1rem)] max-w-[540px] min-w-0 flex-col overflow-hidden rounded-[22px] border bg-background shadow-2xl">
               {renderChatPane(true)}
             </aside>
           )}
@@ -1277,7 +1468,7 @@ export default function QueuePage() {
                         Pincode
                       </dt>
                       <dd className="font-mono font-medium">
-                        {active.pincode}
+                        {active.pincode && active.pincode !== "000000" ? active.pincode : "Not in file"}
                       </dd>
                     </div>
                     <div>
