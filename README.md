@@ -1,8 +1,6 @@
 # Dellivery NDR Rescue — Multilingual AI Rescue Agent & Ops Console
 
-> **One unified product for:**
-> - **Accio Jobs / India AI Open Round 2** — *Dellivery NDR Rescue: save failed deliveries on WhatsApp*
-> - **Sarvam Year-End Hackathon** — *Open Initiative Track*
+
 
 Replaces Gurugram's manual spreadsheet calling desk (~35% reach, 31% RTO, ₹150–₹200 lost per RTO) with a live **multi-provider AI rescue agent** (`Sarvam 105B` primary → `Groq` → `Gemini`), **low-latency Voice Rescue** (`ElevenLabs Flash v2.5` primary → `Sarvam Bulbul v4 Flash` fallback + `Saaras v4` STT), **Supabase PostgreSQL**, **Cloudinary audio cache**, **Brevo email** (opt-in), **resilient TMS integration**, and a **React 19 Ops Control Tower**.
 
