@@ -261,7 +261,10 @@ export default function RadarPage() {
   const linkedShipments = React.useMemo(() => {
     if (!selected) return []
     return shipments.filter(
-      (s) => s.pincode === selected.pincode || selected.awbs.includes(s.awb)
+      (s) =>
+        s.pincode === selected.pincode ||
+        selected.awbs.includes(s.awb) ||
+        s.city.toLowerCase() === selected.city.toLowerCase()
     )
   }, [selected, shipments])
 
@@ -319,6 +322,7 @@ export default function RadarPage() {
             ))}
             <button
               type="button"
+              data-tour="radar-risk-toggle"
               onClick={() => setShowHeatmap((v) => !v)}
               className={`cursor-pointer rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                 showHeatmap

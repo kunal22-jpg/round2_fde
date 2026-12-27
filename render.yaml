@@ -39,3 +39,5 @@ services:
         generateValue: true
       - key: SEED_ON_STARTUP
         value: "true"
+      - key: SEED_LIMIT
+        value: "120"

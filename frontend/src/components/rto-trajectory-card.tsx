@@ -116,21 +116,21 @@ export function RtoTrajectoryCard({
           </div>
           <p className="text-xs text-muted-foreground tabular-nums">
             {comparison.toFixed(1)}% manual baseline{" "}
-            {point ? "that period" : "(target < 24%)"}
+            {point ? "that week" : "(target < 24%)"}
           </p>
         </div>
 
         <dl className="flex shrink-0 items-center gap-4 text-xs font-medium text-muted-foreground">
           <div className="flex items-center gap-1.5">
             <span className="size-2 rounded-full bg-primary" aria-hidden />
-            <dt>Actual</dt>
+            <dt>AI Pilot</dt>
           </div>
           <div className="flex items-center gap-1.5">
             <span
               className="size-2 rounded-full bg-muted-foreground/45"
               aria-hidden
             />
-            <dt>31% Baseline</dt>
+            <dt>Manual Baseline</dt>
           </div>
         </dl>
       </div>

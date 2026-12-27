@@ -253,7 +253,7 @@ export default function CustomerChatPage() {
         </div>
 
         <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-          <div className="flex h-[560px] flex-col overflow-hidden rounded-[24px] border border-border bg-card">
+          <div data-tour="chat-window" className="cursor-target flex h-[560px] flex-col overflow-hidden rounded-[24px] border border-border bg-card">
             <div className="flex items-center justify-between border-b border-border bg-[#075E54] px-4 py-3 text-white">
               <div className="flex items-center gap-2.5">
                 <div className="flex size-9 items-center justify-center rounded-full bg-white/15">
@@ -454,7 +454,7 @@ export default function CustomerChatPage() {
           </div>
 
           <div className="flex flex-col gap-4">
-            <div className="rounded-[24px] border border-border bg-card p-4">
+            <div data-tour="chat-prompts" className="cursor-target rounded-[24px] border border-border bg-card p-4">
               <h2 className="mb-2 text-sm font-semibold">Quick Test Prompts</h2>
               <p className="mb-3 text-xs text-muted-foreground">
                 Calls live Sarvam 105B + Prism and syncs straight to Rescue Queue.
@@ -474,7 +474,7 @@ export default function CustomerChatPage() {
               </div>
             </div>
 
-            <div className="rounded-[24px] border border-border bg-card p-4 text-xs">
+            <div className="cursor-target rounded-[24px] border border-border bg-card p-4 text-xs">
               <h2 className="mb-2 text-sm font-semibold">Live Shipment State</h2>
               {active ? (
                 <dl className="space-y-2">

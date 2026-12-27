@@ -1,11 +1,10 @@
 import * as React from "react"
-import { AppSidebar } from "@/components/app-sidebar"
 import { DatasetUploadModal } from "@/components/dataset-upload-modal"
 import { DemoTour } from "@/components/demo-tour"
+import { FrostedRail } from "@/components/frosted-rail"
+import { HomeBackdropLayer } from "@/components/home-backdrops"
 import { SiteHeader } from "@/components/site-header"
 import { VoiceRescueModal } from "@/components/voice-rescue-modal"
-import { useSidebarConfig } from "@/hooks/use-sidebar-config"
-import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
 import { useOpsStore } from "@/lib/ops-store"
 
 interface BaseLayoutProps {
@@ -13,6 +12,8 @@ interface BaseLayoutProps {
   title?: string
   description?: string
   fullHeight?: boolean
+  fullBleed?: boolean
+  backdrop?: React.ReactNode
   minimalHeader?: boolean
   headerSlot?: React.ReactNode
   headerAction?: React.ReactNode
@@ -23,49 +24,68 @@ export function BaseLayout({
   title,
   description,
   fullHeight = false,
+  fullBleed = false,
+  backdrop,
   minimalHeader = false,
   headerSlot,
   headerAction,
 }: BaseLayoutProps) {
-  const { config } = useSidebarConfig()
   const hydrate = useOpsStore((s) => s.hydrate)
+  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false)
 
   React.useEffect(() => {
     void hydrate()
   }, [hydrate])
 
   return (
-    <SidebarProvider
-      style={
-        {
-          "--sidebar-width": "15.25rem",
-          "--sidebar-width-icon": "3.75rem",
-          "--header-height": "3.5rem",
-        } as React.CSSProperties
-      }
-      className={config.collapsible === "none" ? "sidebar-none-mode" : ""}
+    <div
+      className={`relative min-h-svh w-full overflow-x-clip ${
+        fullHeight
+          ? "h-svh max-h-svh overflow-hidden"
+          : fullBleed
+            ? "lg:h-svh lg:max-h-svh lg:overflow-hidden"
+            : ""
+      }`}
     >
-      <AppSidebar collapsible={config.collapsible} side="left" />
-      <SidebarInset
-        className={
-          fullHeight
-            ? "h-svh max-h-svh min-w-0 overflow-hidden bg-background"
-            : "min-h-svh min-w-0 bg-background"
-        }
+      {/* Persistent interactive 3D Wave Grid under ALL layers — still ripples while UI stays 100% operational */}
+      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
+        {backdrop ?? <HomeBackdropLayer />}
+      </div>
+
+      {/* Floating circular icon rail */}
+      <FrostedRail
+        mobileOpen={mobileMenuOpen}
+        onMobileClose={() => setMobileMenuOpen(false)}
+      />
+
+      {/* Foreground shell */}
+      <div
+        className={`relative z-10 flex w-full flex-col ${
+          fullHeight ? "h-svh max-h-svh overflow-hidden" : "min-h-svh"
+        }`}
       >
-        <SiteHeader minimal={minimalHeader} centerSlot={headerSlot} />
-        {fullHeight ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pb-3 lg:px-4 lg:pb-3">
-            <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[24px] border bg-card">
+        <SiteHeader
+          minimal={minimalHeader}
+          centerSlot={headerSlot}
+          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+        />
+
+        {fullBleed ? (
+          <main className="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pt-1 pb-3 lg:pl-[92px] lg:pr-4">
+            {children}
+          </main>
+        ) : fullHeight ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-3 pt-1 pb-4 lg:pl-[92px] lg:pr-4">
+            <div className="glass-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-[26px]">
               {children}
             </div>
           </div>
         ) : (
-          <main className="mx-auto flex w-full max-w-[1400px] flex-1 flex-col gap-5 px-4 pt-1 pb-6 lg:px-5">
+          <main className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-5 px-3 pt-2 pb-8 lg:pl-[96px] lg:pr-5">
             {title && (
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <h1 className="text-[26px] leading-8 font-semibold tracking-tight">
+                  <h1 className="font-display text-[26px] leading-8 font-semibold tracking-tight">
                     {title}
                   </h1>
                   {description && (
@@ -80,14 +100,11 @@ export function BaseLayout({
             {children}
           </main>
         )}
-      </SidebarInset>
+      </div>
 
-      {/* Global Browser AI Voice Rescue Overlay (+30 Bonus) */}
       <VoiceRescueModal />
-      {/* Global Dataset Studio Modal (JSONL / CSV / Excel / PDF Upload) */}
       <DatasetUploadModal />
-      {/* Interactive Step-by-Step Spotlight Walkthrough */}
       <DemoTour />
-    </SidebarProvider>
+    </div>
   )
 }

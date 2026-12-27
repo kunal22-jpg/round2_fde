@@ -1,64 +1,41 @@
-"use client"
+"use client";
 
-import * as React from "react"
-import { Moon, Sun } from "lucide-react"
-
-import { Button } from "@/components/ui/button"
-import { useTheme } from "@/hooks/use-theme"
-import { useCircularTransition } from "@/hooks/use-circular-transition"
-import "./theme-customizer/circular-transition.css"
+import { useState } from "react";
+import { ThemeToggler } from "@/components/theme-toggler";
 
 interface ModeToggleProps {
-  variant?: "outline" | "ghost" | "default"
+  variant?: "outline" | "ghost" | "default" | "segmented";
 }
 
-export function ModeToggle({ variant = "outline" }: ModeToggleProps) {
-  const { theme } = useTheme()
-  const { toggleTheme } = useCircularTransition()
+export function ModeToggle({ variant = "segmented" }: ModeToggleProps) {
+  const [direction, setDirection] = useState<"vertical" | "horizontal">(
+    "vertical",
+  );
 
-  // Simple, reliable dark mode detection with re-sync
-  const [isDarkMode, setIsDarkMode] = React.useState(false)
-
-  React.useEffect(() => {
-    const updateMode = () => {
-      if (theme === "dark") {
-        setIsDarkMode(true)
-      } else if (theme === "light") {
-        setIsDarkMode(false)
-      } else {
-        setIsDarkMode(window.matchMedia("(prefers-color-scheme: dark)").matches)
-      }
-    }
-
-    updateMode()
-
-    // Listen for system theme changes
-    const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)")
-    mediaQuery.addEventListener("change", updateMode)
-
-    return () => mediaQuery.removeEventListener("change", updateMode)
-  }, [theme])
-
-  const handleToggle = (event: React.MouseEvent<HTMLButtonElement>) => {
-    toggleTheme(event)
+  if (variant === "ghost" || variant === "outline" || variant === "default") {
+    return <ThemeToggler direction={direction} duration={550} />;
   }
 
   return (
-    <Button
-      variant={variant}
-      size="icon"
-      onClick={handleToggle}
-      className="size-9 cursor-pointer mode-toggle-button relative overflow-hidden rounded-full bg-card hover:bg-accent"
-    >
-      {/* Show the icon for the mode you can switch TO */}
-      {isDarkMode ? (
-        <Sun className="size-[1.2rem] transition-transform duration-300 rotate-0 scale-100" />
-      ) : (
-        <Moon className="size-[1.2rem] transition-transform duration-300 rotate-0 scale-100" />
-      )}
-      <span className="sr-only">
-        Switch to {isDarkMode ? "light" : "dark"} mode
-      </span>
-    </Button>
-  )
+    <div className="glass-pill inline-flex h-10 items-center gap-1 rounded-full p-1">
+      <div className="hidden items-center gap-0.5 rounded-full bg-foreground/[0.06] p-0.5 sm:flex">
+        {(["vertical", "horizontal"] as const).map((d) => (
+          <button
+            key={d}
+            type="button"
+            onClick={() => setDirection(d)}
+            title={`Wipe direction: ${d}`}
+            className={`cursor-pointer rounded-full px-2 py-1 text-[10px] font-medium capitalize transition-all ${
+              direction === d
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "text-foreground/70 hover:text-foreground"
+            }`}
+          >
+            {d === "vertical" ? "V" : "H"}
+          </button>
+        ))}
+      </div>
+      <ThemeToggler direction={direction} duration={550} className="size-8 border-0 shadow-none" />
+    </div>
+  );
 }

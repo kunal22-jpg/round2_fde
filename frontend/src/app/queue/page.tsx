@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Clock,
   Columns3,
-  GripVertical,
   Lock,
   Maximize2,
   MessageSquare,
@@ -22,6 +21,7 @@ import {
   X,
 } from "lucide-react"
 import { BaseLayout } from "@/components/layouts/base-layout"
+import { QueueBoardView } from "@/components/queue-board-view"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Avatar } from "@/components/ui/clean-avatar"
@@ -77,58 +77,6 @@ const BRANDS = ["Wakefit", "boAt", "Mamaearth", "Plum", "Snitch", "Bewakoof"]
 
 type QueueView = "board" | "inbox"
 
-interface KanbanColumn {
-  id: string
-  title: string
-  states: ConversationState[]
-  targetState: ConversationState
-  dotClass: string
-  pillClass: string
-}
-
-const KANBAN_COLUMNS: KanbanColumn[] = [
-  {
-    id: "awaiting",
-    title: "Awaiting Reply",
-    states: ["AWAITING_INTENT"],
-    targetState: "AWAITING_INTENT",
-    dotClass: "bg-amber-500",
-    pillClass: "bg-amber-500/12 text-amber-700 dark:text-amber-300",
-  },
-  {
-    id: "confirming",
-    title: "Confirming",
-    states: ["AWAITING_CONFIRMATION"],
-    targetState: "AWAITING_CONFIRMATION",
-    dotClass: "bg-sky-500",
-    pillClass: "bg-sky-500/12 text-sky-700 dark:text-sky-300",
-  },
-  {
-    id: "escalated",
-    title: "Escalated",
-    states: ["HANDED_TO_OPS"],
-    targetState: "HANDED_TO_OPS",
-    dotClass: "bg-rose-500",
-    pillClass: "bg-rose-500/12 text-rose-700 dark:text-rose-300",
-  },
-  {
-    id: "rescued",
-    title: "Rescued",
-    states: ["RESOLVED"],
-    targetState: "RESOLVED",
-    dotClass: "bg-emerald-500",
-    pillClass: "bg-[#e6f7f5] text-[#0f766e] dark:bg-[#34d399]/18 dark:text-[#6ee7b7]",
-  },
-  {
-    id: "closed",
-    title: "Closed / STOP",
-    states: ["OPTED_OUT", "CLOSED_ABUSE"],
-    targetState: "OPTED_OUT",
-    dotClass: "bg-slate-400",
-    pillClass: "bg-muted text-muted-foreground",
-  },
-]
-
 function avatarStatusFor(
   s: ShipmentRecord
 ): "online" | "away" | "busy" | undefined {
@@ -161,8 +109,6 @@ export default function QueuePage() {
     searchParams.get("awb") ? "inbox" : "board"
   )
   const [drawerOpen, setDrawerOpen] = React.useState(false)
-  const [dragAwb, setDragAwb] = React.useState<string | null>(null)
-  const [dropCol, setDropCol] = React.useState<string | null>(null)
   const [cardLimit, setCardLimit] = React.useState(60)
 
   const [shipments, setShipments] = React.useState<ShipmentRecord[]>([])
@@ -389,21 +335,6 @@ export default function QueuePage() {
     } finally {
       setActionBusy(false)
     }
-  }
-
-  const handleDropToColumn = async (col: KanbanColumn) => {
-    setDropCol(null)
-    if (!dragAwb) return
-    const item = shipments.find((s) => s.awb === dragAwb)
-    setDragAwb(null)
-    if (!item || col.states.includes(item.state)) return
-    const updated = await moveShipmentStage(item.awb, col.targetState)
-    replaceShipment(updated)
-    toast.add({
-      type: "success",
-      title: `Moved ${item.awb} → ${col.title}`,
-      description: "Recorded in shipment audit timeline.",
-    })
   }
 
   const activeFilterCount = [
@@ -639,7 +570,7 @@ export default function QueuePage() {
         </div>
         {filterPopover}
         {dataSource !== "uploaded" && (
-          <>
+          <div data-tour="queue-tms-actions" className="hidden items-center gap-2 md:flex">
             <Button
               variant="outline"
               size="sm"
@@ -703,7 +634,7 @@ export default function QueuePage() {
             >
               {tmsBusy ? "Creating…" : "+ Test NDR"}
             </Button>
-          </>
+          </div>
         )}
         <Button
           variant="outline"
@@ -759,7 +690,7 @@ export default function QueuePage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div data-tour="queue-thread-actions" className="flex flex-wrap items-center gap-1.5">
             <Button
               variant="default"
               size="sm"
@@ -993,12 +924,14 @@ export default function QueuePage() {
                 </div>
 
                 <div
-                  className={`max-w-[82%] min-w-0 break-words rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-2xs ${
+                  className={`max-w-[82%] min-w-0 break-words rounded-2xl px-3.5 py-2.5 text-[13px] leading-relaxed shadow-sm ${
                     isCustomer
-                      ? "rounded-tl-sm border border-border bg-card text-foreground"
+                      ? "rounded-tl-sm border border-slate-300 bg-slate-100 text-slate-900 dark:border-white/25 dark:bg-white/[0.14] dark:text-white"
                       : isOps
-                        ? "rounded-tr-sm border border-[#0d9488]/25 bg-[#e6f7f5] text-foreground dark:bg-[#34d399]/16"
-                        : "rounded-tr-sm bg-primary text-primary-foreground"
+                        ? "rounded-tr-sm border border-emerald-400/50 bg-emerald-600 text-white"
+                        : isTemplate
+                          ? "rounded-tr-sm border border-amber-400/45 bg-amber-500/20 text-amber-950 dark:text-amber-100"
+                          : "rounded-tr-sm bg-gradient-to-br from-[#4f6bff] to-[#3448c5] text-white"
                   }`}
                 >
                   {msg.text_masked}
@@ -1129,163 +1062,44 @@ export default function QueuePage() {
   return (
     <BaseLayout fullHeight minimalHeader headerSlot={headerControls}>
       {view === "board" ? (
-        /* ============ KANBAN BOARD VIEW (5 Stages, Drag & Drop) ============ */
+        /* ============ 5-STAGE LUMINOUS KANBAN BOARD ============ */
         <div
           data-tour="queue-board"
           className="relative flex h-full min-h-0 flex-1 overflow-hidden"
         >
-          <div className="flex h-full min-h-0 flex-1 gap-3 overflow-x-auto p-3 lg:p-4">
-            {KANBAN_COLUMNS.map((col) => {
-              const items = shipments.filter((s) =>
-                col.states.includes(s.state)
-              )
-              const isDropTarget = dropCol === col.id
-              return (
-                <section
-                  key={col.id}
-                  onDragOver={(e) => {
-                    e.preventDefault()
-                    if (dropCol !== col.id) setDropCol(col.id)
-                  }}
-                  onDragLeave={() => {
-                    if (dropCol === col.id) setDropCol(null)
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault()
-                    void handleDropToColumn(col)
-                  }}
-                  className={`flex h-full min-h-0 w-[268px] shrink-0 flex-col rounded-2xl border p-2.5 transition lg:w-auto lg:min-w-[235px] lg:flex-1 ${
-                    isDropTarget
-                      ? "border-primary bg-accent/60 ring-2 ring-primary/30"
-                      : "border-border/70 bg-muted/45"
-                  }`}
-                >
-                  {/* Column Header */}
-                  <div className="mb-2.5 flex items-center justify-between px-1.5 pt-0.5">
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`size-2 rounded-full ${col.dotClass}`}
-                      />
-                      <h2 className="font-display text-[13px] font-semibold tracking-tight">
-                        {col.title}
-                      </h2>
-                    </div>
-                    <span
-                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${col.pillClass}`}
-                    >
-                      {items.length}
-                    </span>
-                  </div>
+          <QueueBoardView
+            shipments={shipments}
+            selectedAwb={selectedAwb ?? ""}
+            drawerOpen={drawerOpen}
+            cardLimit={cardLimit}
+            onLoadMore={() => setCardLimit((n) => n + 100)}
+            onSelectCard={(s) => {
+              setSelectedAwb(s.awb)
+              setDrawerOpen(true)
+            }}
+            onMoveCard={async (s, targetState, colTitle) => {
+              const updated = await moveShipmentStage(s.awb, targetState)
+              replaceShipment(updated)
+              toast.add({
+                type: "success",
+                title: `Moved ${s.awb} → ${colTitle}`,
+                description: "Recorded in shipment audit timeline.",
+              })
+            }}
+          />
 
-                  {/* Scrollable Column Cards with Load More button */}
-                  <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5">
-                    {items.slice(0, cardLimit).map((s) => {
-                      const isDragging = dragAwb === s.awb
-                      const isSelected = drawerOpen && selectedAwb === s.awb
-                      return (
-                        <article
-                          key={s.awb}
-                          draggable
-                          onDragStart={(e) => {
-                            setDragAwb(s.awb)
-                            e.dataTransfer.effectAllowed = "move"
-                          }}
-                          onDragEnd={() => {
-                            setDragAwb(null)
-                            setDropCol(null)
-                          }}
-                          onClick={() => {
-                            setSelectedAwb(s.awb)
-                            setDrawerOpen(true)
-                          }}
-                          className={`group flex cursor-pointer flex-col gap-2 rounded-2xl border bg-card p-3 shadow-2xs transition hover:border-primary/40 ${
-                            isDragging
-                              ? "opacity-45 scale-[0.98]"
-                              : isSelected
-                                ? "border-primary ring-1 ring-primary/30"
-                                : "border-border/80"
-                          }`}
-                        >
-                          <div className="flex items-center gap-2">
-                            <Avatar
-                              name={s.customer_alias}
-                              seed={s.awb}
-                              size={24}
-                              status={avatarStatusFor(s)}
-                            />
-                            <span className="truncate text-xs font-semibold">
-                              {s.customer_alias}
-                            </span>
-                            <GripVertical className="ml-auto size-3.5 shrink-0 text-muted-foreground/40 opacity-0 transition group-hover:opacity-100" />
-                          </div>
-
-                          <p className="line-clamp-2 text-[11.5px] leading-snug text-muted-foreground">
-                            {s.last_message_preview}
-                          </p>
-
-                          <div className="flex items-center justify-between gap-1.5">
-                            <span className="truncate font-mono text-[10px] text-muted-foreground">
-                              {s.awb.slice(-6)} · {s.brand}
-                            </span>
-                            <span className="shrink-0 font-mono text-[11px] font-semibold">
-                              {formatInr(s.cod_amount)}
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                              {LANGUAGE_SHORT[s.language]}
-                            </span>
-                            <span className="truncate rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
-                              {REASON_LABELS[s.reason_code]}
-                            </span>
-                            {s.fake_attempt_flag && (
-                              <span className="rounded-full bg-[#ffe6ea] px-2 py-0.5 text-[10px] font-semibold text-[#be123c] dark:bg-[#fb7185]/20 dark:text-[#fda4af]">
-                                Flagged
-                              </span>
-                            )}
-                            {s.human_takeover && (
-                              <span className="rounded-full bg-[#fff1e6] px-2 py-0.5 text-[10px] font-semibold text-[#c2410c] dark:bg-[#4f82ff]/20 dark:text-[#93b5ff]">
-                                Human
-                              </span>
-                            )}
-                          </div>
-                        </article>
-                      )
-                    })}
-
-                    {items.length > cardLimit && (
-                      <button
-                        type="button"
-                        onClick={() => setCardLimit((n) => n + 100)}
-                        className="cursor-pointer rounded-xl border border-dashed border-primary/40 bg-card/80 px-2 py-2 text-center font-mono text-[10px] font-semibold text-primary transition hover:bg-accent"
-                      >
-                        Load +100 more ({items.length - cardLimit} remaining)
-                      </button>
-                    )}
-                    {items.length === 0 && (
-                      <div className="flex flex-1 min-h-24 items-center justify-center rounded-xl border border-dashed border-border/80 px-3 text-center text-[11px] text-muted-foreground">
-                        Drop case here
-                      </div>
-                    )}
-                  </div>
-                </section>
-              )
-            })}
-          </div>
-
-          {/* Slide-Over Detail Panel (BoardUI project-board pattern — wider & clip-free) */}
+          {/* Slide-Over Detail Panel (high-contrast frosted background so bubbles pop!) */}
           {drawerOpen && active && (
-            <aside className="absolute inset-y-2 right-2 z-30 flex w-[calc(100%-1rem)] max-w-[540px] min-w-0 flex-col overflow-hidden rounded-[22px] border bg-background shadow-2xl">
+            <aside className="absolute inset-y-2 right-2 z-30 flex w-[calc(100%-1rem)] max-w-[540px] min-w-0 flex-col overflow-hidden rounded-[22px] border border-border/80 bg-white/95 shadow-2xl backdrop-blur-2xl dark:bg-[#0f1422]/96">
               {renderChatPane(true)}
             </aside>
           )}
         </div>
       ) : (
-        /* ============ INBOX (CHAT) VIEW — Full Viewport 3-Pane ============ */
-        <div className="grid h-full min-h-0 flex-1 grid-cols-1 divide-y overflow-hidden lg:grid-cols-[300px_minmax(0,1fr)] lg:divide-x lg:divide-y-0 xl:grid-cols-[310px_minmax(0,1fr)_315px]">
+        /* ============ INBOX (CHAT) VIEW — Strictly Locked Inside Viewport ============ */
+        <div className="relative z-10 grid h-full max-h-full min-h-0 w-full flex-1 grid-cols-1 grid-rows-[minmax(0,1fr)] divide-y overflow-hidden lg:grid-cols-[290px_minmax(0,1fr)] lg:divide-x lg:divide-y-0 xl:grid-cols-[300px_minmax(0,1fr)_305px]">
           {/* LEFT PANE: Clean Avatar Customer List */}
-          <section className="flex h-full min-h-0 flex-col overflow-hidden bg-card">
+          <section className="flex h-full max-h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background/85 backdrop-blur-md">
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
               {shipments.length === 0 ? (
                 <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-xs text-muted-foreground">
@@ -1325,7 +1139,7 @@ export default function QueuePage() {
                           setSelectedAwb(s.awb)
                           setSearchParams({ awb: s.awb })
                         }}
-                        className={`flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
+                        className={`cursor-target flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-2.5 text-left transition ${
                           isSelected
                             ? "bg-muted shadow-2xs ring-1 ring-border/80"
                             : "hover:bg-muted/55"
@@ -1385,13 +1199,13 @@ export default function QueuePage() {
           {/* CENTER PANE: Full Chat Thread + VoiceBeam */}
           <section
             data-tour="queue-chat"
-            className="flex h-full min-h-0 flex-col overflow-hidden bg-background"
+            className="flex h-full max-h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background/95"
           >
             {renderChatPane(false)}
           </section>
 
           {/* RIGHT PANE: Context & Audit Timeline */}
-          <aside className="hidden h-full min-h-0 flex-col overflow-y-auto bg-card xl:flex">
+          <aside className="hidden h-full max-h-full min-h-0 min-w-0 flex-col overflow-y-auto bg-background/85 backdrop-blur-md xl:flex">
             {active && (
               <div className="flex flex-col gap-4 p-4">
                 {active.pending_action && (

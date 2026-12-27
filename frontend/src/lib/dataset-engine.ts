@@ -257,7 +257,7 @@ function inferActionAndState(
     }
   }
   if (DISCOUNT_RE.test(fullCustomerText)) {
-    return { action: "no_promise", state: "AWAITING_CONFIRMATION", guardrails, fakeAttempt }
+    return { action: "no_promise", state: "AWAITING_INTENT", guardrails, fakeAttempt }
   }
   if (PREPAID_RE.test(fullCustomerText)) {
     return {
@@ -715,7 +715,8 @@ export function buildDatasetBundle({
       last_message_preview:
         lastMsg?.text_masked || courierRemark || "Imported NDR record",
       pending_action:
-        inferred.state === "AWAITING_CONFIRMATION" || inferred.state === "RESOLVED"
+        (inferred.state === "AWAITING_CONFIRMATION" || inferred.state === "RESOLVED") &&
+        ["reattempt", "address_update", "prepaid", "rto"].includes(predAction)
           ? {
               action: predAction,
               summary: `Dataset outcome: ${predAction.replace(/_/g, " ")}`,

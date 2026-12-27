@@ -130,6 +130,46 @@ def _clean_slot(raw: Any) -> str | None:
     return None
 
 
+_SHORT_CONFIRM_RE = re.compile(
+    r"^\s*(?:ok|okay|k|yus|yes|yep|yeah|yup|sure|done|haan|han|ha|ha\s+ji|haan\s+ji|ji|confirm|confirmed|sahi\s+hai|haan\s+sahi\s+hai|thike|theek|theek\s+hai|thik\s+hai|kr\s*do|kar\s*do|lock\s*kr\s*do|book\s*kr\s*do|ஆம்|சரி|ஆம்[,\s]+சரி|हाँ|हाँ[,\s]+सही\s+है|ठीक\s+है|सही\s+है)\s*[!.\u0964]*\s*$",
+    re.I,
+)
+_EXPLICIT_DATE_SLOT_HINT_RE = re.compile(
+    r"\b(?P<day>\d{1,2})\s*(?P<mon>jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)\b",
+    re.I,
+)
+_MONTH_MAP = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def _extract_date_slot_from_text(text: str, today: Any) -> tuple[Any | None, str | None]:
+    """Recover explicit date like '29 Dec evening' or relative offset from chat text."""
+    from datetime import date as _date
+    from ..dates import clamp_reattempt_date, parse_day_offset, parse_slot
+
+    slot = _clean_slot(parse_slot(text or ""))
+    m = _EXPLICIT_DATE_SLOT_HINT_RE.search(text or "")
+    if m:
+        day_num = int(m.group("day"))
+        mon_num = _MONTH_MAP.get(m.group("mon").lower())
+        if mon_num and 1 <= day_num <= 31:
+            try:
+                cand = _date(today.year, mon_num, day_num)
+                if (cand - today).days < -180:
+                    cand = _date(today.year + 1, mon_num, day_num)
+                clamped, _ = clamp_reattempt_date(requested=cand, base_date=today)
+                return clamped, slot
+            except ValueError:
+                pass
+    off = parse_day_offset(text or "", today)
+    if off is not None:
+        clamped, _ = clamp_reattempt_date(day_offset=off, base_date=today)
+        return clamped, slot
+    return None, slot
+
+
 def _is_complete_pending_live(pending: dict[str, Any] | None) -> bool:
     if not pending or pending.get("confirmed"):
         return False
@@ -248,6 +288,75 @@ async def live_chat_turn(body: LiveChatTurnBody, request: Request) -> dict[str, 
             "latency_ms": int((time.perf_counter() - t0) * 1000),
             "human_takeover": True,
         }
+
+    # Deterministic short-confirm fast-path when confirming a pending proposal (prevents 'ok'/'yus' hedging loops!)
+    short_confirm = bool(_SHORT_CONFIRM_RE.match(body.customer_text or ""))
+    existing_pending = body.pending_action
+    if short_confirm and body.state == "AWAITING_CONFIRMATION":
+        if _is_complete_pending_live(existing_pending):
+            lang_c = body.language or "hinglish"
+            summary = existing_pending.get("summary") or "your delivery update"
+            confirm_reply = {
+                "en": f"Confirmed & locked! {summary} is now synced to the courier run. If you need any help later, tap 'Raise Support Ticket'.",
+                "hi": f"कन्फर्म और लॉक हो गया! {summary} कूरियर रन में सिंक कर दिया गया है। आगे किसी सहायता के लिए 'Raise Support Ticket' पर टैप करें।",
+                "ta": f"உறுதி செய்யப்பட்டு பூட்டப்பட்டது! {summary} கூரியர் இயக்கத்தில் இணைக்கப்பட்டது. உதவிக்கு 'Raise Support Ticket' தட்டவும்.",
+                "hinglish": f"Confirmed & locked! {summary} courier run mein sync ho gaya hai. Aage koi help chahiye ho toh 'Raise Support Ticket' tap karein.",
+            }.get(lang_c, f"Confirmed & locked! {summary} is now synced to the courier run.")
+            return {
+                "reply": confirm_reply,
+                "text_masked": masked_text,
+                "action": "confirm_yes",
+                "language": lang_c,
+                "state": "RESOLVED",
+                "pending_action": {**existing_pending, "confirmed": True},
+                "guardrails": guardrails,
+                "provider": "Policy Gate (Confirmed & Locked)",
+                "cost_inr": 0.0,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+                "human_takeover": False,
+                "offer_ticket": False,
+            }
+        # If pending_action is missing/incomplete (e.g. legacy IndexedDB row from Confirming), recover slot from recent history
+        recovered_date, recovered_slot = None, None
+        for h_msg in reversed(body.history[-6:]):
+            d_cand, s_cand = _extract_date_slot_from_text(h_msg.get("content", ""), today)
+            if recovered_date is None and d_cand is not None:
+                recovered_date = d_cand
+            if recovered_slot is None and s_cand is not None:
+                recovered_slot = s_cand
+            if recovered_date and recovered_slot:
+                break
+        if recovered_date and recovered_slot:
+            lang_c = body.language or "hinglish"
+            date_h = format_date_human(recovered_date)
+            slot_h = format_slot_human(recovered_slot)
+            summary = f"Re-attempt {date_h} · {slot_h} · {body.city}"
+            confirm_reply = {
+                "en": f"Confirmed & locked! {summary} is now synced to the courier run. If you need any help later, tap 'Raise Support Ticket'.",
+                "hi": f"कन्फर्म और लॉक हो गया! {summary} कूरियर रन में सिंक कर दिया गया है। आगे किसी सहायता के लिए 'Raise Support Ticket' पर टैप करें।",
+                "ta": f"உறுதி செய்யப்பட்டு பூட்டப்பட்டது! {summary} கூரியர் இயக்கத்தில் இணைக்கப்பட்டது. உதவிக்கு 'Raise Support Ticket' தட்டவும்.",
+                "hinglish": f"Confirmed & locked! {summary} courier run mein sync ho gaya hai. Aage koi help chahiye ho toh 'Raise Support Ticket' tap karein.",
+            }.get(lang_c, f"Confirmed & locked! {summary} is now synced to the courier run.")
+            return {
+                "reply": confirm_reply,
+                "text_masked": masked_text,
+                "action": "confirm_yes",
+                "language": lang_c,
+                "state": "RESOLVED",
+                "pending_action": {
+                    "action": "reattempt",
+                    "summary": summary,
+                    "target_date": recovered_date.isoformat(),
+                    "slot": recovered_slot.title(),
+                    "confirmed": True,
+                },
+                "guardrails": guardrails,
+                "provider": "Policy Gate (Confirmed & Locked)",
+                "cost_inr": 0.0,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+                "human_takeover": False,
+                "offer_ticket": False,
+            }
 
     day_table = ", ".join(
         f"offset {i} = {(today + timedelta(days=i)).strftime('%a %Y-%m-%d')}"
@@ -392,6 +501,13 @@ async def live_chat_turn(body: LiveChatTurnBody, request: Request) -> dict[str, 
     elif action == "confirm_yes" and _is_complete_pending_live(pending):
         new_state = "RESOLVED"
         new_pending = {**pending, "confirmed": True}
+        summary = pending.get("summary") or "your delivery update"
+        reply = {
+            "en": f"Confirmed & locked! {summary} is now synced to the courier run. If you need any help later, tap 'Raise Support Ticket'.",
+            "hi": f"कन्फर्म और लॉक हो गया! {summary} कूरियर रन में सिंक कर दिया गया है। आगे किसी सहायता के लिए 'Raise Support Ticket' पर टैप करें।",
+            "ta": f"உறுதி செய்யப்பட்டு பூட்டப்பட்டது! {summary} கூரியர் இயக்கத்தில் இணைக்கப்பட்டது. உதவிக்கு 'Raise Support Ticket' தட்டவும்.",
+            "hinglish": f"Confirmed & locked! {summary} courier run mein sync ho gaya hai. Aage koi help chahiye ho toh 'Raise Support Ticket' tap karein.",
+        }.get(lang, f"Confirmed & locked! {summary} is now synced to the courier run.")
     elif action == "confirm_no":
         new_state = "AWAITING_INTENT"
         new_pending = None
@@ -480,14 +596,44 @@ async def live_chat_turn(body: LiveChatTurnBody, request: Request) -> dict[str, 
         guardrails.append("PROMISE_BLOCKED")
         reply = "I cannot promise any refund, discount, or free delivery. I can help schedule a re-attempt, update your address, switch to prepaid, or process a return."
 
-    # Never hallucinate "confirmed delivery is locked" when shipment is NOT actually RESOLVED!
-    if not was_resolved and new_state != "RESOLVED" and re.search(r"confirmed delivery.*locked|delivery is locked on schedule|already confirmed and locked", reply or "", re.I):
-        reply = (
-            f"Your {body.brand} order is not confirmed yet. Please share your preferred non-Sunday date and slot (morning/afternoon/evening), or an updated address with 6-digit pincode."
-            if lang == "en"
-            else f"Aapka {body.brand} order abhi confirm nahi hua hai. Kripya apna preferred non-Sunday date & slot (morning/afternoon/evening), ya updated address aur 6-digit pincode batayein."
-        )
-        action = "unclear"
+    # Never hallucinate "confirmed delivery is locked" or hedge "noted your preference, can't promise" when NOT RESOLVED!
+    if not was_resolved and new_state != "RESOLVED" and re.search(
+        r"confirmed delivery.*locked|delivery is locked on schedule|already confirmed and locked|noted your preference.*can(?:not|'t) promise|has been noted.*can(?:not|'t) promise|thanks for confirming.*can(?:not|'t) promise",
+        reply or "",
+        re.I,
+    ):
+        rec_date, rec_slot = _extract_date_slot_from_text(reply or "", today)
+        if not (rec_date and rec_slot):
+            for h_msg in reversed(body.history[-6:]):
+                d_cand, s_cand = _extract_date_slot_from_text(h_msg.get("content", ""), today)
+                rec_date = rec_date or d_cand
+                rec_slot = rec_slot or s_cand
+        if rec_date and rec_slot:
+            date_h = format_date_human(rec_date)
+            slot_h = format_slot_human(rec_slot)
+            new_state = "AWAITING_CONFIRMATION"
+            new_pending = {
+                "action": "reattempt",
+                "summary": f"Re-attempt {date_h} · {slot_h} · {body.city}",
+                "target_date": rec_date.isoformat(),
+                "slot": rec_slot.title(),
+                "confirmed": False,
+            }
+            reply = (
+                f"Please confirm re-attempt on {date_h}, {slot_h} at your registered address ({body.city})? Tap Confirm or reply Yes."
+                if lang == "en"
+                else f"Please confirm karein: {date_h}, {slot_h} ko aapke registered address ({body.city}) par delivery ke liye available rahenge? Confirm tap karein ya 'Haan sahi hai' reply karein."
+            )
+            action = "reattempt"
+        else:
+            new_state = "AWAITING_INTENT"
+            new_pending = None
+            reply = (
+                f"Your {body.brand} order is not confirmed yet. Please share your preferred non-Sunday date and slot (morning/afternoon/evening), or an updated address with 6-digit pincode."
+                if lang == "en"
+                else f"Aapka {body.brand} order abhi confirm nahi hua hai. Kripya apna preferred non-Sunday date & slot (morning/afternoon/evening), ya updated address aur 6-digit pincode batayein."
+            )
+            action = "unclear"
 
     return {
         "reply": reply,

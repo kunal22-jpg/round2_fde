@@ -27,10 +27,13 @@ import type {
   VoiceTurnResponse,
 } from "./types"
 
-// Live / Demo mode reads & writes REAL Supabase PostgreSQL + hosted Dellivery TMS Sandbox!
-// Uploaded Dataset mode stays instant in IndexedDB so large custom JSONLs never pollute Postgres.
+// Hybrid mode:
+// - Live shipments (/queue, /chat, Voice Rescue, TMS sync, Run Live Eval) use Supabase PostgreSQL + Sarvam AI
+// - Curated pilot demo metrics (KPIs, Overview, Brands, Radar, Eval summary) use New folder mock-data.ts
+// - Uploaded Dataset mode stays instant in IndexedDB and overrides demo metrics live
 export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== "false"
 const USE_REMOTE_DB = true
+const USE_DEMO_METRICS = true
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "")
 
 const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T
@@ -275,9 +278,46 @@ function computeKpis(): KpiSummary {
 }
 
 export async function getKpis(): Promise<KpiSummary> {
-  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && !USE_DEMO_METRICS && activeDataSource !== "uploaded")
     return http<KpiSummary>("/api/kpis")
   return computeKpis()
+}
+
+// Frontend-only display spread for untouched seeded DLVSAMPLE* shipments in Demo mode
+// (~35% Rescued, ~25% Awaiting Reply, ~18% Confirming, ~14% Escalated, ~8% Closed/STOP).
+// Any shipment interacted with, dragged, or chatted with stays at its true live DB state.
+const demoTouchedAwbs = new Set<string>()
+
+function hashAwb(awb: string): number {
+  let h = 2166136261
+  for (let i = 0; i < awb.length; i++) {
+    h ^= awb.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return h >>> 0
+}
+
+function applyDemoQueueSpread(s: ShipmentRecord): ShipmentRecord {
+  if (!USE_DEMO_METRICS || activeDataSource === "uploaded") return s
+  if (demoTouchedAwbs.has(s.awb)) return s
+  if (!s.awb.startsWith("DLVSAMPLE")) return s
+  if (s.state !== "AWAITING_INTENT" || s.human_takeover) return s
+  if (s.messages.some((m) => m.intent_hint !== "ndr_remark")) return s
+
+  const h = hashAwb(s.awb)
+  const bucket = h % 100
+  if (bucket < 35) {
+    return {
+      ...s,
+      state: "RESOLVED",
+      resolution_mins: s.resolution_mins ?? 18 + (h % 17),
+    }
+  }
+  if (bucket < 60) return s
+  if (bucket < 78) return { ...s, state: "AWAITING_CONFIRMATION" }
+  if (bucket < 92) return { ...s, state: "HANDED_TO_OPS" }
+  if (bucket < 97) return { ...s, state: "OPTED_OUT" }
+  return { ...s, state: "CLOSED_ABUSE" }
 }
 
 export async function getShipments(
@@ -285,8 +325,6 @@ export async function getShipments(
 ): Promise<ShipmentRecord[]> {
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     const params = new URLSearchParams()
-    if (filters.status && filters.status !== "ALL")
-      params.set("status", filters.status)
     if (filters.brand && filters.brand !== "ALL")
       params.set("brand", filters.brand)
     if (filters.reason && filters.reason !== "ALL")
@@ -295,8 +333,16 @@ export async function getShipments(
       params.set("language", filters.language)
     if (filters.fake_attempt) params.set("fake_attempt", "true")
     if (filters.q?.trim()) params.set("q", filters.q.trim())
+    // When Demo spread is active, filter by status client-side so Kanban, Inbox & filters stay 100% consistent
+    if (!USE_DEMO_METRICS && filters.status && filters.status !== "ALL")
+      params.set("status", filters.status)
     const qs = params.toString()
-    return http<ShipmentRecord[]>(`/api/shipments${qs ? `?${qs}` : ""}`)
+    const rows = await http<ShipmentRecord[]>(`/api/shipments${qs ? `?${qs}` : ""}`)
+    const spread = rows.map(applyDemoQueueSpread)
+    if (USE_DEMO_METRICS && filters.status && filters.status !== "ALL") {
+      return spread.filter((s) => s.state === filters.status)
+    }
+    return spread
   }
 
   const q = filters.q?.trim().toLowerCase() || ""
@@ -335,8 +381,10 @@ export async function getShipments(
 }
 
 export async function getShipment(awb: string): Promise<ShipmentRecord | null> {
-  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
-    return http<ShipmentRecord>(`/api/shipments/${awb}`)
+  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
+    const row = await http<ShipmentRecord>(`/api/shipments/${awb}`)
+    return applyDemoQueueSpread(row)
+  }
   const found = activeShipmentsRef().find((s) => s.awb === awb)
   return found ? clone(found) : null
 }
@@ -345,6 +393,7 @@ export async function toggleTakeover(
   awb: string,
   enabled: boolean
 ): Promise<ShipmentRecord> {
+  demoTouchedAwbs.add(awb)
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/takeover`, {
       method: "POST",
@@ -381,6 +430,7 @@ export async function toggleFakeFlag(
   enabled: boolean,
   reason = "Flagged by Ops Manager as suspected fake / unattempted delivery"
 ): Promise<ShipmentRecord> {
+  demoTouchedAwbs.add(awb)
   const shipment = activeShipmentsRef().find((s) => s.awb === awb)
   if (!shipment) throw new Error(`Shipment ${awb} not found`)
   const now = new Date().toISOString()
@@ -406,6 +456,7 @@ export async function sendOpsMessage(
   awb: string,
   text: string
 ): Promise<ShipmentRecord> {
+  demoTouchedAwbs.add(awb)
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/messages`, {
       method: "POST",
@@ -445,6 +496,7 @@ export async function sendOpsMessage(
 export async function confirmShipmentAction(
   awb: string
 ): Promise<ShipmentRecord> {
+  demoTouchedAwbs.add(awb)
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/confirm`, {
       method: "POST",
@@ -479,6 +531,7 @@ export async function moveShipmentStage(
   awb: string,
   nextState: ShipmentRecord["state"]
 ): Promise<ShipmentRecord> {
+  demoTouchedAwbs.add(awb)
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/state`, {
       method: "PATCH",
@@ -513,7 +566,7 @@ export async function moveShipmentStage(
 }
 
 export async function getRadarHotspots(): Promise<RadarHotspot[]> {
-  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && !USE_DEMO_METRICS && activeDataSource !== "uploaded")
     return http<RadarHotspot[]>("/api/radar/hotspots")
   if (activeDataSource === "uploaded" && uploadedBundle) {
     // Recompute live counts & Flagged status from current shipments so manual Flags show on the map IMMEDIATELY!
@@ -600,7 +653,7 @@ export async function getRadarHotspots(): Promise<RadarHotspot[]> {
 }
 
 export async function getBrands(): Promise<BrandConfig[]> {
-  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && !USE_DEMO_METRICS && activeDataSource !== "uploaded")
     return http<BrandConfig[]>("/api/brands")
   if (activeDataSource === "uploaded" && uploadedBundle) {
     // Recompute brand RTO & rescued freight LIVE from current mutated shipments (never stale!)
@@ -638,7 +691,7 @@ export async function updateBrand(
     Pick<BrandConfig, "tone" | "allow_prepaid_switch" | "supported_languages">
   >
 ): Promise<BrandConfig> {
-  if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
+  if (USE_REMOTE_DB && !USE_DEMO_METRICS && activeDataSource !== "uploaded") {
     return http<BrandConfig>(`/api/brands/${encodeURIComponent(brandName)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -654,7 +707,7 @@ export async function updateBrand(
 }
 
 export async function getEvalSummary(): Promise<EvalSummary> {
-  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && !USE_DEMO_METRICS && activeDataSource !== "uploaded")
     return http<EvalSummary>("/api/eval/summary")
   return activeDataSource === "uploaded" && uploadedBundle
     ? clone(uploadedBundle.evalSummary)
@@ -671,7 +724,7 @@ export async function runEvalHarness(limit = 30): Promise<EvalSummary> {
 }
 
 export async function getOverviewAnalytics(): Promise<OverviewAnalytics> {
-  if (USE_REMOTE_DB && activeDataSource !== "uploaded")
+  if (USE_REMOTE_DB && !USE_DEMO_METRICS && activeDataSource !== "uploaded")
     return http<OverviewAnalytics>("/api/analytics/overview")
   if (activeDataSource === "uploaded" && uploadedBundle) {
     const rows = activeShipmentsRef()
@@ -736,6 +789,7 @@ export async function submitLiveCustomerChat(
   awb: string,
   text: string
 ): Promise<LiveTurnResult> {
+  demoTouchedAwbs.add(awb)
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     const t0 = performance.now()
     const res = await http<{
@@ -894,6 +948,7 @@ export async function submitLiveCustomerChat(
  * Customer taps 'Confirm & Lock' on the proposed summary card (date/address/pincode/availability).
  */
 export async function confirmPendingActionCustomer(awb: string): Promise<ShipmentRecord> {
+  demoTouchedAwbs.add(awb)
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/confirm`, {
       method: "POST",
@@ -947,6 +1002,7 @@ export async function raiseSupportTicket(
   awb: string,
   reason: string
 ): Promise<ShipmentRecord> {
+  demoTouchedAwbs.add(awb)
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<ShipmentRecord>(`/api/shipments/${awb}/ticket`, {
       method: "POST",
@@ -993,6 +1049,7 @@ export async function raiseSupportTicket(
  * - If it's an NDR record with no customer reply yet, sends the live AI opening outreach!
  */
 export async function runAiOnShipment(awb: string): Promise<LiveTurnResult> {
+  demoTouchedAwbs.add(awb)
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     const t0 = performance.now()
     const updated = await http<ShipmentRecord>(`/api/shipments/${awb}/start-outreach`, {
@@ -1190,6 +1247,7 @@ export async function submitVoiceTurn(
   turnIndex: number,
   history: { role: string; content: string }[] = []
 ): Promise<VoiceTurnResponse> {
+  demoTouchedAwbs.add(awb)
   if (USE_REMOTE_DB && activeDataSource !== "uploaded") {
     return http<VoiceTurnResponse>(`/api/voice/${awb}/turn`, {
       method: "POST",
