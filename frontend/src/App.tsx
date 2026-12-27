@@ -30,7 +30,7 @@ function App() {
 
   return (
     <div className="font-sans antialiased">
-      <ThemeProvider defaultTheme="dark" storageKey="dellivery-ops-theme-v3">
+      <ThemeProvider defaultTheme="light" storageKey="dellivery-ops-theme-v4">
         <SidebarConfigProvider>
           <Toaster>
             <RouterProvider router={router} />
